@@ -1,0 +1,470 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#141517" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="LEXICON" />
+  <title>LEXICON — 日英フラッシュカード</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/icon-180.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Header -->
+    <header class="app-header">
+      <div class="header-left">
+        <span class="brand-mark">LEXICON</span>
+        <span id="headerCounter" class="header-counter">0 / 0</span>
+      </div>
+      <div class="header-actions">
+        <button id="btnShuffle" class="icon-btn" type="button" title="シャッフル" aria-label="シャッフル">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="16 3 21 3 21 8"></polyline>
+            <line x1="4" y1="20" x2="21" y2="3"></line>
+            <polyline points="21 16 21 21 16 21"></polyline>
+            <line x1="15" y1="15" x2="21" y2="21"></line>
+            <line x1="4" y1="4" x2="9" y2="9"></line>
+          </svg>
+        </button>
+        <button id="btnOpenAdd" class="add-pill-btn" type="button" aria-label="カードを追加">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+            <line x1="12" y1="5" x2="12" y2="19"></line>
+            <line x1="5" y1="12" x2="19" y2="12"></line>
+          </svg>
+          <span>追加</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Views -->
+    <main class="app-main">
+      <!-- ==================== VIEW 1: STUDY ==================== -->
+      <section id="viewStudy" class="view active" aria-label="フラッシュカード学習">
+        <!-- Filters -->
+        <div class="filter-panel">
+          <div class="segment-row">
+            <div class="segmented" role="tablist" aria-label="言語フィルター">
+              <button class="seg-btn active" data-lang="all" type="button">すべて</button>
+              <button class="seg-btn" data-lang="ja" type="button">日本語</button>
+              <button class="seg-btn" data-lang="en" type="button">English</button>
+            </div>
+            <select id="queueModeSelect" class="queue-select" aria-label="出題モード">
+              <option value="smart">復習優先</option>
+              <option value="unmastered">未習得のみ</option>
+              <option value="favorites">お気に入り</option>
+              <option value="all">すべて</option>
+            </select>
+          </div>
+          <div class="chip-scroll" role="tablist" aria-label="種類フィルター">
+            <button class="chip active" data-type="all" type="button">すべて</button>
+            <button class="chip" data-type="word" type="button">単語</button>
+            <button class="chip" data-type="expression" type="button">表現・フレーズ</button>
+            <button class="chip" data-type="passage" type="button">例文・名文</button>
+          </div>
+        </div>
+
+        <!-- Progress bar -->
+        <div class="progress-track">
+          <div id="studyProgressBar" class="progress-fill" style="width: 0%"></div>
+        </div>
+
+        <!-- Flashcard Stage -->
+        <div id="cardStage" class="card-stage">
+          <div id="emptyDeckState" class="empty-state hidden">
+            <div class="empty-icon">✦</div>
+            <h2 id="emptyTitle">該当するカードがありません</h2>
+            <p id="emptyDesc">フィルターを変更するか、新しい単語・表現を追加してください。</p>
+            <button id="btnResetStudyFilter" class="secondary-btn" type="button">フィルターをリセット</button>
+          </div>
+
+          <div id="flashcard" class="flashcard" tabindex="0" role="button" aria-label="カードをめくる">
+            <div class="flashcard-inner">
+              <!-- FRONT -->
+              <div class="card-face card-front">
+                <div class="card-top-bar">
+                  <div class="badge-group">
+                    <span id="frontLangBadge" class="badge badge-lang">JP</span>
+                    <span id="frontTypeBadge" class="badge badge-type">単語</span>
+                    <span id="frontMasteryDot" class="mastery-dot" title="習得度"></span>
+                  </div>
+                  <div class="card-tool-btns">
+                    <button id="btnFrontSpeak" class="mini-icon-btn" type="button" title="読み上げ" aria-label="読み上げ">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                        <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                        <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+                        <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+                      </svg>
+                    </button>
+                    <button id="btnFrontFav" class="mini-icon-btn" type="button" title="お気に入り" aria-label="お気に入り">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                        <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
+                      </svg>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="card-front-body">
+                  <div id="frontTerm" class="front-term"></div>
+                  <div id="frontReadingWrap" class="front-reading-wrap">
+                    <button id="btnRevealReading" class="reading-hint-btn" type="button">読み・品詞を表示</button>
+                    <span id="frontReading" class="front-reading hidden"></span>
+                  </div>
+                  <div id="frontTags" class="tag-row"></div>
+                </div>
+
+                <div class="card-front-footer">
+                  <span class="tap-hint">タップして解説・例文を表示</span>
+                </div>
+              </div>
+
+              <!-- BACK -->
+              <div class="card-face card-back">
+                <div class="card-top-bar">
+                  <div class="back-header-text">
+                    <div id="backTerm" class="back-term"></div>
+                    <div id="backReading" class="back-reading"></div>
+                  </div>
+                  <div class="card-tool-btns">
+                    <button id="btnBackSpeak" class="mini-icon-btn" type="button" title="語句を読み上げ" aria-label="語句を読み上げ">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                        <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                        <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+                      </svg>
+                    </button>
+                    <button id="btnBackEdit" class="mini-icon-btn" type="button" title="編集" aria-label="編集">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
+                        <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>
+                      </svg>
+                    </button>
+                    <button id="btnBackFav" class="mini-icon-btn" type="button" title="お気に入り" aria-label="お気に入り">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                        <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
+                      </svg>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="card-back-scroll">
+                  <div class="detail-block">
+                    <div id="backExplainLabel" class="detail-label">解説</div>
+                    <p id="backExplanation" class="detail-text"></p>
+                  </div>
+
+                  <div class="example-box">
+                    <div class="example-box-header">
+                      <div class="example-meta">
+                        <span id="backExampleLabel" class="detail-label">例文</span>
+                        <span id="backExampleSource" class="source-pill">生成例文</span>
+                      </div>
+                      <div class="example-actions">
+                        <button id="btnSpeakExample" class="tiny-btn" type="button" title="例文を読み上げ">
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                            <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+                          </svg>
+                        </button>
+                        <button id="btnRegenExample" class="tiny-btn tiny-btn-text" type="button" title="GPT-6 Lunaで別の例文を生成">
+                          <span class="sparkle">✦</span> 別の例文
+                        </button>
+                      </div>
+                    </div>
+                    <p id="backExample" class="example-text"></p>
+                  </div>
+
+                  <div id="backNoteBlock" class="note-block hidden">
+                    <span class="note-label">メモ・出典</span>
+                    <span id="backNote" class="note-text"></span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Study Controls -->
+        <div id="studyControls" class="study-controls">
+          <div id="preFlipControls" class="nav-controls">
+            <button id="btnPrevCard" class="circle-nav-btn" type="button" aria-label="前のカード">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="15 18 9 12 15 6"></polyline>
+              </svg>
+            </button>
+            <button id="btnFlipCard" class="primary-flip-btn" type="button">答えを見る</button>
+            <button id="btnNextCard" class="circle-nav-btn" type="button" aria-label="次のカード">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="9 18 15 12 9 6"></polyline>
+              </svg>
+            </button>
+          </div>
+
+          <div id="postFlipControls" class="rating-controls hidden">
+            <button class="rate-btn rate-again" data-rate="again" type="button">
+              <span class="rate-title">まだ</span>
+              <span class="rate-sub">もう一度</span>
+            </button>
+            <button class="rate-btn rate-hard" data-rate="hard" type="button">
+              <span class="rate-title">あやふや</span>
+              <span class="rate-sub">明日復習</span>
+            </button>
+            <button class="rate-btn rate-good" data-rate="good" type="button">
+              <span class="rate-title">覚えた</span>
+              <span class="rate-sub">間隔を空ける</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 2: LIBRARY ==================== -->
+      <section id="viewLibrary" class="view" aria-label="単語・表現一覧">
+        <div class="library-sticky">
+          <div class="search-box">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="11" cy="11" r="8"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+            <input id="librarySearch" type="search" placeholder="単語・読み・解説・例文で検索…" autocomplete="off" />
+            <button id="btnClearSearch" class="clear-search-btn hidden" type="button" aria-label="クリア">✕</button>
+          </div>
+
+          <div class="chip-scroll library-filters">
+            <button class="chip active" data-lib-lang="all" type="button">全言語</button>
+            <button class="chip" data-lib-lang="ja" type="button">日本語</button>
+            <button class="chip" data-lib-lang="en" type="button">English</button>
+            <span class="chip-divider"></span>
+            <button class="chip active" data-lib-type="all" type="button">全種類</button>
+            <button class="chip" data-lib-type="word" type="button">単語</button>
+            <button class="chip" data-lib-type="expression" type="button">表現</button>
+            <button class="chip" data-lib-type="passage" type="button">例文</button>
+            <span class="chip-divider"></span>
+            <button class="chip" data-lib-status="fav" type="button">★ お気に入り</button>
+            <button class="chip" data-lib-status="unmastered" type="button">未習得</button>
+            <button class="chip" data-lib-status="mastered" type="button">習得済</button>
+          </div>
+
+          <div class="library-meta-bar">
+            <span id="libraryCountLabel" class="library-count">0件</span>
+            <button id="btnStudyFiltered" class="study-filtered-btn" type="button">この一覧で学習 →</button>
+          </div>
+        </div>
+
+        <div id="libraryList" class="library-list"></div>
+        <button id="btnLoadMore" class="load-more-btn hidden" type="button">さらに表示</button>
+      </section>
+
+      <!-- ==================== VIEW 3: SETTINGS ==================== -->
+      <section id="viewSettings" class="view" aria-label="統計と設定">
+        <div class="settings-scroll">
+          <!-- Stats Overview -->
+          <div class="stats-grid">
+            <div class="stat-card">
+              <div id="statTotal" class="stat-value">0</div>
+              <div class="stat-label">総カード</div>
+            </div>
+            <div class="stat-card">
+              <div id="statMastered" class="stat-value accent-sage">0</div>
+              <div class="stat-label">習得済み</div>
+            </div>
+            <div class="stat-card">
+              <div id="statToday" class="stat-value accent-blue">0</div>
+              <div class="stat-label">今日の復習</div>
+            </div>
+          </div>
+
+          <div class="settings-card">
+            <div class="settings-card-title">言語・カテゴリ内訳</div>
+            <div id="breakdownRows" class="breakdown-rows"></div>
+          </div>
+
+          <!-- OpenAI API Settings -->
+          <div class="settings-card">
+            <div class="settings-card-title">AI自動生成（OpenAI API）</div>
+            <p class="settings-desc">
+              新規カード追加時の解説・例文の自動補完や、「別の例文」生成に使用します。キーはこの端末内（ブラウザストレージ）のみに保存されます。
+            </p>
+            <div class="field-group">
+              <label for="inputApiKey">OpenAI API Key</label>
+              <div class="secret-input-row">
+                <input id="inputApiKey" type="password" placeholder="sk-proj-..." autocomplete="off" spellcheck="false" />
+                <button id="btnToggleKeyVis" class="secondary-btn compact-btn" type="button">表示</button>
+              </div>
+            </div>
+            <div class="field-group">
+              <label for="inputModel">使用モデル</label>
+              <input id="inputModel" type="text" value="gpt-6-luna" placeholder="gpt-6-luna" autocomplete="off" spellcheck="false" />
+            </div>
+            <div class="btn-row">
+              <button id="btnSaveApi" class="primary-btn" type="button">API設定を保存</button>
+              <button id="btnTestApi" class="secondary-btn" type="button">接続テスト</button>
+            </div>
+            <div id="apiTestResult" class="status-hint hidden"></div>
+          </div>
+
+          <!-- Study Preferences -->
+          <div class="settings-card">
+            <div class="settings-card-title">学習オプション</div>
+            <label class="toggle-row">
+              <div>
+                <div class="toggle-title">保存時に空欄の解説・例文を自動生成</div>
+                <div class="toggle-sub">カード追加時に例文・解説が空の場合、APIで自動補完します</div>
+              </div>
+              <input id="toggleAutoGen" type="checkbox" class="ios-switch" />
+            </label>
+            <label class="toggle-row">
+              <div>
+                <div class="toggle-title">カード表面に読み・品詞を常時表示</div>
+                <div class="toggle-sub">OFFにするとタップでヒント表示になります</div>
+              </div>
+              <input id="toggleShowReading" type="checkbox" class="ios-switch" />
+            </label>
+            <label class="toggle-row">
+              <div>
+                <div class="toggle-title">めくった時に音声を自動再生</div>
+                <div class="toggle-sub">カード裏面の表示時に発音を読み上げます</div>
+              </div>
+              <input id="toggleAutoSpeak" type="checkbox" class="ios-switch" />
+            </label>
+          </div>
+
+          <!-- Data Management -->
+          <div class="settings-card">
+            <div class="settings-card-title">データ管理・バックアップ</div>
+            <div class="stack-btns">
+              <button id="btnExportJson" class="secondary-btn full-btn" type="button">JSONファイルにバックアップ書き出し</button>
+              <label class="secondary-btn full-btn file-btn">
+                JSONファイルから復元・インポート
+                <input id="inputImportJson" type="file" accept=".json,application/json" hidden />
+              </label>
+              <button id="btnResetSeed" class="danger-outline-btn full-btn" type="button">学習履歴とカードを初期状態にリセット</button>
+            </div>
+          </div>
+
+          <!-- iPhone Install Guide -->
+          <div class="settings-card">
+            <div class="settings-card-title">iPhoneホーム画面への追加方法</div>
+            <ol class="guide-list">
+              <li>iPhoneの <strong>Safari</strong> でこのアプリを開きます。</li>
+              <li>画面下部の <strong>共有ボタン（□↑）</strong> をタップします。</li>
+              <li><strong>「ホーム画面に追加」</strong> を選び、右上の「追加」をタップします。</li>
+              <li>ホーム画面のアイコンから起動すると、全画面のネイティブアプリ感覚で使えます（オフライン対応）。</li>
+            </ol>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Bottom Tab Bar -->
+    <nav class="tab-bar" aria-label="メインナビゲーション">
+      <button class="tab-item active" data-tab="study" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="5" width="18" height="14" rx="3"></rect>
+          <line x1="7" y1="10" x2="17" y2="10"></line>
+          <line x1="7" y1="14" x2="13" y2="14"></line>
+        </svg>
+        <span>学習</span>
+      </button>
+      <button class="tab-item" data-tab="library" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="8" y1="6" x2="21" y2="6"></line>
+          <line x1="8" y1="12" x2="21" y2="12"></line>
+          <line x1="8" y1="18" x2="21" y2="18"></line>
+          <line x1="3" y1="6" x2="3.01" y2="6"></line>
+          <line x1="3" y1="12" x2="3.01" y2="12"></line>
+          <line x1="3" y1="18" x2="3.01" y2="18"></line>
+        </svg>
+        <span>一覧</span>
+      </button>
+      <button class="tab-item" data-tab="settings" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="3"></circle>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+        </svg>
+        <span>設定</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Add / Edit Bottom Sheet Modal -->
+  <div id="cardModalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-sheet">
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <h2 id="modalTitle">新しいカードを追加</h2>
+        <button id="btnCloseModal" class="mini-icon-btn" type="button" aria-label="閉じる">✕</button>
+      </div>
+
+      <form id="cardForm" class="sheet-body">
+        <input id="fieldId" type="hidden" />
+
+        <div class="form-row-2">
+          <div class="field-group">
+            <label>言語</label>
+            <div class="segmented" id="formLangSeg">
+              <button type="button" class="seg-btn active" data-form-lang="ja">日本語</button>
+              <button type="button" class="seg-btn" data-form-lang="en">English</button>
+            </div>
+          </div>
+          <div class="field-group">
+            <label>種類</label>
+            <div class="segmented" id="formTypeSeg">
+              <button type="button" class="seg-btn active" data-form-type="word">単語</button>
+              <button type="button" class="seg-btn" data-form-type="expression">表現</button>
+              <button type="button" class="seg-btn" data-form-type="passage">例文</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="field-group">
+          <label for="fieldTerm">単語・表現・フレーズ *</label>
+          <input id="fieldTerm" type="text" required placeholder="例：二束三文 / parsimonious" />
+        </div>
+
+        <button id="btnAiAutofill" class="ai-fill-btn" type="button">
+          <span class="sparkle">✦</span>
+          <span id="btnAiAutofillLabel">GPT-6 Luna で解説・例文を自動生成</span>
+        </button>
+
+        <div class="field-group">
+          <label id="labelReading" for="fieldReading">読み（ひらがな）</label>
+          <input id="fieldReading" type="text" placeholder="例：にそくさんもん" />
+        </div>
+
+        <div class="field-group">
+          <label id="labelExplanation" for="fieldExplanation">解説（日本語）</label>
+          <textarea id="fieldExplanation" rows="3" placeholder="空欄のままでもAI補完できます"></textarea>
+        </div>
+
+        <div class="field-group">
+          <label id="labelExample" for="fieldExample">例文</label>
+          <textarea id="fieldExample" rows="3" placeholder="空欄のまま保存すると、API設定済みなら自動で例文を生成します"></textarea>
+        </div>
+
+        <div class="field-group">
+          <label for="fieldTags">タグ（カンマ区切り）</label>
+          <input id="fieldTags" type="text" placeholder="例：現代語, 慣用句" />
+        </div>
+
+        <div class="field-group">
+          <label for="fieldNote">メモ・出典（任意）</label>
+          <input id="fieldNote" type="text" placeholder="例：小説・ニュース・ニュアンス補足など" />
+        </div>
+
+        <div class="sheet-footer">
+          <button id="btnDeleteCard" class="danger-outline-btn hidden" type="button">削除</button>
+          <button id="btnSaveCard" class="primary-btn flex-1" type="submit">保存する</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
