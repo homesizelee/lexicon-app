@@ -9,7 +9,9 @@ import {
   saveSettings,
   loadStats,
   recordReviewStat,
-  normalizeCard
+  normalizeCard,
+  syncFromSeed,
+  syncWithGitHub
 } from './storage.js';
 
 import {
@@ -117,6 +119,13 @@ const els = {
   btnSaveApi: $('btnSaveApi'),
   btnTestApi: $('btnTestApi'),
   apiTestResult: $('apiTestResult'),
+  inputGhRepo: $('inputGhRepo'),
+  inputGhToken: $('inputGhToken'),
+  btnToggleGhVis: $('btnToggleGhVis'),
+  toggleGhAutoSync: $('toggleGhAutoSync'),
+  btnSaveGh: $('btnSaveGh'),
+  btnSyncGhNow: $('btnSyncGhNow'),
+  ghSyncResult: $('ghSyncResult'),
   toggleAutoGen: $('toggleAutoGen'),
   toggleShowReading: $('toggleShowReading'),
   toggleAutoSpeak: $('toggleAutoSpeak'),
@@ -410,7 +419,8 @@ async function regenerateExampleForCurrent() {
     const updated = {
       ...card,
       example: newExample,
-      exampleSource: 'generated'
+      exampleSource: 'generated',
+      updatedAt: Date.now()
     };
     await saveCard(updated);
     const idx = state.cards.findIndex((c) => c.id === updated.id);
@@ -418,6 +428,7 @@ async function regenerateExampleForCurrent() {
     state.deck[state.currentIndex] = updated;
     renderCurrentCard();
     showToast('新しい例文を生成しました');
+    scheduleGitHubAutoSync();
   } catch (err) {
     showToast(err.message || '例文の生成に失敗しました', 3400);
   } finally {
@@ -532,6 +543,9 @@ function renderSettings() {
 
   els.inputApiKey.value = state.settings.apiKey || '';
   els.inputModel.value = state.settings.model || 'gpt-6-luna';
+  els.inputGhRepo.value = state.settings.githubRepo || 'homesizelee/lexicon-app';
+  els.inputGhToken.value = state.settings.githubToken || '';
+  els.toggleGhAutoSync.checked = Boolean(state.settings.githubAutoSync);
   els.toggleAutoGen.checked = Boolean(state.settings.autoGenerateOnSave);
   els.toggleShowReading.checked = Boolean(state.settings.showReadingOnFront);
   els.toggleAutoSpeak.checked = Boolean(state.settings.autoSpeak);
@@ -710,6 +724,7 @@ async function handleSaveCardForm(e) {
     exampleSource = 'generated';
   }
 
+  const now = Date.now();
   const cardData = normalizeCard({
     ...(existing || {}),
     id: existing ? existing.id : undefined,
@@ -722,7 +737,8 @@ async function handleSaveCardForm(e) {
     example,
     exampleSource,
     note: els.fieldNote.value.trim(),
-    createdAt: existing ? existing.createdAt : Date.now()
+    createdAt: existing ? existing.createdAt : now,
+    updatedAt: now
   });
 
   await saveCard(cardData);
@@ -734,6 +750,19 @@ async function handleSaveCardForm(e) {
     showToast('カードを更新しました');
   } else {
     state.cards.unshift(cardData);
+    // Ensure active Study filters don't hide the newly added card
+    if (state.studyFilter.lang !== 'all' && state.studyFilter.lang !== cardData.language) {
+      state.studyFilter.lang = 'all';
+      document.querySelectorAll('[data-lang]').forEach((b) => b.classList.toggle('active', b.dataset.lang === 'all'));
+    }
+    if (state.studyFilter.type !== 'all' && state.studyFilter.type !== cardData.type) {
+      state.studyFilter.type = 'all';
+      document.querySelectorAll('[data-type]').forEach((b) => b.classList.toggle('active', b.dataset.type === 'all'));
+    }
+    if (state.studyFilter.queue === 'favorites') {
+      state.studyFilter.queue = 'smart';
+      els.queueModeSelect.value = 'smart';
+    }
     buildStudyDeck({ preserveCardId: cardData.id });
     showToast('新しいカードを追加しました');
   }
@@ -742,6 +771,7 @@ async function handleSaveCardForm(e) {
   if (state.activeTab === 'study') renderCurrentCard();
   if (state.activeTab === 'library') renderLibrary();
   if (state.activeTab === 'settings') renderSettings();
+  scheduleGitHubAutoSync();
 }
 
 async function handleDeleteCurrentModalCard() {
@@ -760,6 +790,57 @@ async function handleDeleteCurrentModalCard() {
   if (state.activeTab === 'study') renderCurrentCard();
   if (state.activeTab === 'library') renderLibrary();
   if (state.activeTab === 'settings') renderSettings();
+  scheduleGitHubAutoSync();
+}
+
+// ================= GitHub Auto Sync =================
+let ghSyncTimer = null;
+let ghSyncInFlight = false;
+
+function scheduleGitHubAutoSync() {
+  if (!state.settings.githubToken || !state.settings.githubAutoSync) return;
+  clearTimeout(ghSyncTimer);
+  ghSyncTimer = setTimeout(() => {
+    runGitHubSync({ silent: true });
+  }, 1400);
+}
+
+async function runGitHubSync({ silent = false } = {}) {
+  if (ghSyncInFlight) return;
+  if (!state.settings.githubToken || !state.settings.githubRepo) {
+    if (!silent) showToast('GitHubリポジトリとトークンを設定してください');
+    return;
+  }
+  ghSyncInFlight = true;
+  if (!silent && els.ghSyncResult) {
+    els.ghSyncResult.className = 'status-hint';
+    els.ghSyncResult.textContent = 'GitHubと同期中…';
+    els.ghSyncResult.classList.remove('hidden');
+  }
+  try {
+    const res = await syncWithGitHub(state.cards, state.settings);
+    state.cards = res.cards;
+    const curId = getCurrentCard()?.id || null;
+    buildStudyDeck({ preserveCardId: curId });
+    if (state.activeTab === 'library') renderLibrary();
+    if (state.activeTab === 'settings') renderSettings();
+    const msg = `GitHub同期完了（計${res.totalCount}件）`;
+    if (!silent && els.ghSyncResult) {
+      els.ghSyncResult.className = 'status-hint ok';
+      els.ghSyncResult.textContent = msg;
+    } else {
+      showToast('GitHubへ自動反映しました', 2000);
+    }
+  } catch (err) {
+    if (!silent && els.ghSyncResult) {
+      els.ghSyncResult.className = 'status-hint err';
+      els.ghSyncResult.textContent = err.message || '同期に失敗しました';
+    } else {
+      showToast(`GitHub同期エラー: ${err.message}`, 3200);
+    }
+  } finally {
+    ghSyncInFlight = false;
+  }
 }
 
 // ================= Touch Swipe & Flip Gestures =================
@@ -1062,6 +1143,35 @@ function bindEvents() {
     state.settings = saveSettings({ autoSpeak: els.toggleAutoSpeak.checked });
   });
 
+  // GitHub Sync Settings
+  els.btnToggleGhVis.addEventListener('click', () => {
+    const isPw = els.inputGhToken.type === 'password';
+    els.inputGhToken.type = isPw ? 'text' : 'password';
+    els.btnToggleGhVis.textContent = isPw ? '隠す' : '表示';
+  });
+
+  els.toggleGhAutoSync.addEventListener('change', () => {
+    state.settings = saveSettings({ githubAutoSync: els.toggleGhAutoSync.checked });
+  });
+
+  els.btnSaveGh.addEventListener('click', () => {
+    state.settings = saveSettings({
+      githubRepo: els.inputGhRepo.value.trim() || 'homesizelee/lexicon-app',
+      githubToken: els.inputGhToken.value.trim(),
+      githubAutoSync: els.toggleGhAutoSync.checked
+    });
+    showToast('GitHub同期設定を保存しました');
+  });
+
+  els.btnSyncGhNow.addEventListener('click', () => {
+    state.settings = saveSettings({
+      githubRepo: els.inputGhRepo.value.trim() || 'homesizelee/lexicon-app',
+      githubToken: els.inputGhToken.value.trim(),
+      githubAutoSync: els.toggleGhAutoSync.checked
+    });
+    runGitHubSync({ silent: false });
+  });
+
   // Export / Import / Reset
   els.btnExportJson.addEventListener('click', () => {
     const payload = {
@@ -1154,6 +1264,20 @@ async function init() {
     state.cards = await loadAllCards();
     buildStudyDeck();
     renderSettings();
+
+    // Auto-pull any newly added cards or updated examples from GitHub Pages seed_cards.json
+    const synced = await syncFromSeed(state.cards);
+    if (synced.addedCount > 0 || synced.updatedCount > 0) {
+      const curId = getCurrentCard()?.id || null;
+      state.cards = synced.cards;
+      buildStudyDeck({ preserveCardId: curId });
+      if (state.activeTab === 'library') renderLibrary();
+      if (state.activeTab === 'settings') renderSettings();
+      const parts = [];
+      if (synced.addedCount > 0) parts.push(`新規 ${synced.addedCount}件`);
+      if (synced.updatedCount > 0) parts.push(`更新 ${synced.updatedCount}件`);
+      showToast(`最新データを自動反映しました（${parts.join('・')}）`, 3000);
+    }
   } catch (err) {
     console.error(err);
     showToast('データの読み込みに失敗しました', 4000);

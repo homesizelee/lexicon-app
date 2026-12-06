@@ -11,15 +11,14 @@ async function callOpenAI({ apiKey, model = 'gpt-6-luna', systemPrompt, userProm
     messages: [
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userPrompt }
-    ],
-    temperature: 0.6
+    ]
   };
 
   if (jsonMode) {
     body.response_format = { type: 'json_object' };
   }
 
-  const res = await fetch(OPENAI_ENDPOINT, {
+  let res = await fetch(OPENAI_ENDPOINT, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -27,6 +26,22 @@ async function callOpenAI({ apiKey, model = 'gpt-6-luna', systemPrompt, userProm
     },
     body: JSON.stringify(body)
   });
+
+  // Fallback: if response_format is rejected by a model, retry without it
+  if (!res.ok && jsonMode && res.status === 400) {
+    const cloneErr = await res.clone().text().catch(() => '');
+    if (cloneErr.includes('response_format')) {
+      delete body.response_format;
+      res = await fetch(OPENAI_ENDPOINT, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${key}`
+        },
+        body: JSON.stringify(body)
+      });
+    }
+  }
 
   if (!res.ok) {
     let errDetail = `HTTP ${res.status}`;
@@ -49,9 +64,14 @@ async function callOpenAI({ apiKey, model = 'gpt-6-luna', systemPrompt, userProm
     try {
       return JSON.parse(content);
     } catch {
-      // Fallback: strip markdown code fences if present
       const stripped = content.replace(/^```json\s*/i, '').replace(/```\s*$/, '').trim();
-      return JSON.parse(stripped);
+      try {
+        return JSON.parse(stripped);
+      } catch {
+        const match = stripped.match(/\{[\s\S]*\}/);
+        if (match) return JSON.parse(match[0]);
+        throw new Error('AIのJSON応答を解析できませんでした。');
+      }
     }
   }
   return content;

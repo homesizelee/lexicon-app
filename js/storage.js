@@ -10,7 +10,11 @@ const DEFAULT_SETTINGS = {
   model: 'gpt-6-luna',
   autoGenerateOnSave: true,
   showReadingOnFront: false,
-  autoSpeak: false
+  autoSpeak: false,
+  githubToken: '',
+  githubRepo: 'homesizelee/lexicon-app',
+  githubBranch: 'main',
+  githubAutoSync: true
 };
 
 function openDB() {
@@ -53,7 +57,8 @@ export function normalizeCard(raw, idx = 0) {
     nextReviewAt: typeof raw.nextReviewAt === 'number' ? raw.nextReviewAt : 0,
     lastReviewedAt: typeof raw.lastReviewedAt === 'number' ? raw.lastReviewedAt : 0,
     favorite: Boolean(raw.favorite),
-    createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : now - idx
+    createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : now - idx,
+    updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : (typeof raw.createdAt === 'number' ? raw.createdAt : 0)
   };
 }
 
@@ -82,7 +87,7 @@ export async function loadAllCards() {
 }
 
 export async function seedDatabase() {
-  const res = await fetch('./data/seed_cards.json');
+  const res = await fetch(`./data/seed_cards.json?t=${Date.now()}`, { cache: 'no-store' });
   if (!res.ok) throw new Error('初期データの読み込みに失敗しました');
   const rawList = await res.json();
   const cards = rawList.map((item, idx) => normalizeCard({
@@ -92,6 +97,215 @@ export async function seedDatabase() {
   await bulkSaveCards(cards);
   localStorage.setItem(SEED_VERSION_KEY, CURRENT_SEED_VERSION);
   return cards;
+}
+
+function cardTermKey(card) {
+  const t = (card.term || '').toLowerCase().replace(/[\s・　。、！？!?「」『』()（）\[\]【】"']+/g, '');
+  return `${card.language}:${t}`;
+}
+
+function mergeRemoteCards(localCards, remoteRawList) {
+  const byId = new Map();
+  const byTerm = new Map();
+  const merged = localCards.map((c) => {
+    const copy = { ...c };
+    byId.set(copy.id, copy);
+    byTerm.set(cardTermKey(copy), copy);
+    return copy;
+  });
+
+  let addedCount = 0;
+  let updatedCount = 0;
+  const changedCards = [];
+
+  remoteRawList.forEach((raw, idx) => {
+    const remote = normalizeCard({
+      ...raw,
+      id: raw.id || `seed_${String(idx + 1).padStart(4, '0')}`
+    }, idx);
+
+    const existing = byId.get(remote.id) || byTerm.get(cardTermKey(remote));
+    if (!existing) {
+      merged.unshift(remote);
+      byId.set(remote.id, remote);
+      byTerm.set(cardTermKey(remote), remote);
+      changedCards.push(remote);
+      addedCount += 1;
+      return;
+    }
+
+    // Never overwrite user's SRS progress; only merge newer content or fill missing fields
+    const remoteNewer = (remote.updatedAt || 0) > (existing.updatedAt || 0);
+    let touched = false;
+    if (remoteNewer) {
+      if (remote.explanation && remote.explanation !== existing.explanation) {
+        existing.explanation = remote.explanation;
+        touched = true;
+      }
+      if (remote.example && remote.example !== existing.example) {
+        existing.example = remote.example;
+        existing.exampleSource = remote.exampleSource;
+        touched = true;
+      }
+      if (remote.reading && remote.reading !== existing.reading) {
+        existing.reading = remote.reading;
+        touched = true;
+      }
+      if (remote.note && remote.note !== existing.note) {
+        existing.note = remote.note;
+        touched = true;
+      }
+      if (touched) existing.updatedAt = remote.updatedAt;
+    } else {
+      // Fill empty local fields from remote even if timestamps are equal
+      if (!existing.example && remote.example) {
+        existing.example = remote.example;
+        existing.exampleSource = remote.exampleSource;
+        touched = true;
+      }
+      if (!existing.explanation && remote.explanation) {
+        existing.explanation = remote.explanation;
+        touched = true;
+      }
+      if (!existing.reading && remote.reading) {
+        existing.reading = remote.reading;
+        touched = true;
+      }
+    }
+
+    if (touched) {
+      changedCards.push(existing);
+      updatedCount += 1;
+    }
+  });
+
+  return { merged, addedCount, updatedCount, changedCards };
+}
+
+/**
+ * Check ./data/seed_cards.json on startup and automatically merge any newly added cards
+ * or updated examples into IndexedDB while preserving local SRS progress & custom cards.
+ */
+export async function syncFromSeed(localCards) {
+  try {
+    const res = await fetch(`./data/seed_cards.json?t=${Date.now()}`, { cache: 'no-store' });
+    if (!res.ok) return { cards: localCards, addedCount: 0, updatedCount: 0 };
+    const remoteList = await res.json();
+    if (!Array.isArray(remoteList)) return { cards: localCards, addedCount: 0, updatedCount: 0 };
+
+    const { merged, addedCount, updatedCount, changedCards } = mergeRemoteCards(localCards, remoteList);
+    if (changedCards.length > 0) {
+      await bulkSaveCards(changedCards);
+    }
+    return { cards: merged, addedCount, updatedCount };
+  } catch {
+    // Offline or fetch error: keep local cards untouched
+    return { cards: localCards, addedCount: 0, updatedCount: 0 };
+  }
+}
+
+function utf8ToBase64(str) {
+  const bytes = new TextEncoder().encode(str);
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+function base64ToUtf8(b64) {
+  const binary = atob(b64.replace(/\s/g, ''));
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+function stripProgressForSeed(card) {
+  return {
+    id: card.id,
+    term: card.term,
+    reading: card.reading,
+    language: card.language,
+    type: card.type,
+    tags: card.tags || [],
+    explanation: card.explanation,
+    example: card.example,
+    exampleSource: card.exampleSource || 'generated',
+    note: card.note || '',
+    updatedAt: card.updatedAt || card.createdAt || Date.now()
+  };
+}
+
+/**
+ * Optional 2-way GitHub Sync: pulls latest data/seed_cards.json from GitHub,
+ * merges with local cards, and commits back so new items/examples stay synced across devices.
+ */
+export async function syncWithGitHub(localCards, { githubToken, githubRepo = 'homesizelee/lexicon-app', githubBranch = 'main' }) {
+  const token = (githubToken || '').trim();
+  const repo = (githubRepo || '').trim();
+  const branch = (githubBranch || 'main').trim();
+  if (!token || !repo) {
+    throw new Error('GitHubリポジトリとトークンを設定してください。');
+  }
+
+  const filePath = 'data/seed_cards.json';
+  const apiUrl = `https://api.github.com/repos/${repo}/contents/${filePath}?ref=${encodeURIComponent(branch)}`;
+  const headers = {
+    'Authorization': `Bearer ${token}`,
+    'Accept': 'application/vnd.github+json',
+    'X-GitHub-Api-Version': '2022-11-28'
+  };
+
+  // 1. Fetch current remote file + SHA
+  const getRes = await fetch(apiUrl, { headers, cache: 'no-store' });
+  if (!getRes.ok) {
+    throw new Error(`GitHub読み込みエラー (HTTP ${getRes.status})`);
+  }
+  const meta = await getRes.json();
+  const sha = meta.sha;
+
+  let remoteList = [];
+  if (meta.content) {
+    remoteList = JSON.parse(base64ToUtf8(meta.content));
+  } else if (meta.download_url) {
+    // Files > 1MB return download_url instead of inline content
+    const rawRes = await fetch(meta.download_url, { cache: 'no-store' });
+    remoteList = await rawRes.json();
+  }
+
+  // 2. Merge remote into local
+  const { merged, addedCount, updatedCount, changedCards } = mergeRemoteCards(localCards, remoteList);
+  if (changedCards.length > 0) {
+    await bulkSaveCards(changedCards);
+  }
+
+  // 3. Push merged catalog back to GitHub if local has new/updated content compared to remote
+  const exportList = merged.map(stripProgressForSeed);
+  const nextJson = JSON.stringify(exportList, null, 2);
+  const putRes = await fetch(`https://api.github.com/repos/${repo}/contents/${filePath}`, {
+    method: 'PUT',
+    headers: { ...headers, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      message: `Sync cards from LEXICON (${exportList.length} cards)`,
+      content: utf8ToBase64(nextJson),
+      sha,
+      branch
+    })
+  });
+
+  if (!putRes.ok) {
+    let detail = `HTTP ${putRes.status}`;
+    try {
+      const errJson = await putRes.json();
+      if (errJson?.message) detail = errJson.message;
+    } catch {}
+    throw new Error(`GitHub保存エラー: ${detail}`);
+  }
+
+  return { cards: merged, addedCount, updatedCount, totalCount: exportList.length };
 }
 
 export async function saveCard(card) {

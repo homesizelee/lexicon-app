@@ -305,6 +305,37 @@
             <div id="apiTestResult" class="status-hint hidden"></div>
           </div>
 
+          <!-- GitHub Auto Sync -->
+          <div class="settings-card">
+            <div class="settings-card-title">GitHub 自動同期（任意）</div>
+            <p class="settings-desc">
+              GitHub側の新しいカードや例文はアプリ起動時に自動で取り込まれます。さらにこの端末で追加・編集した内容や新しく生成した例文もGitHubへ自動反映したい場合は、リポジトリ専用トークンを設定してください。
+            </p>
+            <div class="field-group">
+              <label for="inputGhRepo">リポジトリ（owner/repo）</label>
+              <input id="inputGhRepo" type="text" value="homesizelee/lexicon-app" placeholder="homesizelee/lexicon-app" autocomplete="off" spellcheck="false" />
+            </div>
+            <div class="field-group">
+              <label for="inputGhToken">GitHub Token（任意・Contents読み書き権限）</label>
+              <div class="secret-input-row">
+                <input id="inputGhToken" type="password" placeholder="github_pat_... / ghp_..." autocomplete="off" spellcheck="false" />
+                <button id="btnToggleGhVis" class="secondary-btn compact-btn" type="button">表示</button>
+              </div>
+            </div>
+            <label class="toggle-row">
+              <div>
+                <div class="toggle-title">追加・例文更新時に自動でGitHubへ反映</div>
+                <div class="toggle-sub">新しいカード追加や例文生成のたびに自動保存します</div>
+              </div>
+              <input id="toggleGhAutoSync" type="checkbox" class="ios-switch" />
+            </label>
+            <div class="btn-row">
+              <button id="btnSaveGh" class="primary-btn" type="button">同期設定を保存</button>
+              <button id="btnSyncGhNow" class="secondary-btn" type="button">今すぐ同期</button>
+            </div>
+            <div id="ghSyncResult" class="status-hint hidden"></div>
+          </div>
+
           <!-- Study Preferences -->
           <div class="settings-card">
             <div class="settings-card-title">学習オプション</div>
