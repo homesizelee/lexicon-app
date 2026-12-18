@@ -8,11 +8,19 @@ import {
   loadSettings,
   saveSettings,
   loadStats,
+  saveStats,
   recordReviewStat,
   normalizeCard,
-  syncFromSeed,
-  syncWithGitHub
+  syncFromSeed
 } from './storage.js';
+
+import {
+  isSyncConfigured,
+  runCloudSync,
+  recordTombstone,
+  loadTombstones,
+  getLastSyncInfo
+} from './sync.js';
 
 import {
   generateCardFields,
@@ -51,6 +59,7 @@ const $ = (id) => document.getElementById(id);
 
 const els = {
   headerCounter: $('headerCounter'),
+  btnHeaderSync: $('btnHeaderSync'),
   btnShuffle: $('btnShuffle'),
   btnOpenAdd: $('btnOpenAdd'),
 
@@ -119,13 +128,19 @@ const els = {
   btnSaveApi: $('btnSaveApi'),
   btnTestApi: $('btnTestApi'),
   apiTestResult: $('apiTestResult'),
+  syncPanelGas: $('syncPanelGas'),
+  syncPanelGh: $('syncPanelGh'),
+  inputGasUrl: $('inputGasUrl'),
+  inputGasSecret: $('inputGasSecret'),
+  btnToggleGasVis: $('btnToggleGasVis'),
+  btnCopyGasCode: $('btnCopyGasCode'),
   inputGhRepo: $('inputGhRepo'),
   inputGhToken: $('inputGhToken'),
   btnToggleGhVis: $('btnToggleGhVis'),
-  toggleGhAutoSync: $('toggleGhAutoSync'),
-  btnSaveGh: $('btnSaveGh'),
-  btnSyncGhNow: $('btnSyncGhNow'),
-  ghSyncResult: $('ghSyncResult'),
+  toggleAutoCloudSync: $('toggleAutoCloudSync'),
+  btnSaveSync: $('btnSaveSync'),
+  btnSyncNow: $('btnSyncNow'),
+  cloudSyncResult: $('cloudSyncResult'),
   toggleAutoGen: $('toggleAutoGen'),
   toggleShowReading: $('toggleShowReading'),
   toggleAutoSpeak: $('toggleAutoSpeak'),
@@ -368,6 +383,7 @@ async function rateCurrentCard(rating) {
   state.deck[state.currentIndex] = updated;
 
   state.stats = recordReviewStat();
+  scheduleCloudAutoSync();
 
   // If user selected 'again', re-insert a few cards later in current deck
   if (rating === 'again' && state.deck.length > 2) {
@@ -386,13 +402,14 @@ async function rateCurrentCard(rating) {
 async function toggleFavoriteCurrent() {
   const card = getCurrentCard();
   if (!card) return;
-  const updated = { ...card, favorite: !card.favorite };
+  const updated = { ...card, favorite: !card.favorite, updatedAt: Date.now() };
   await saveCard(updated);
   const idx = state.cards.findIndex((c) => c.id === updated.id);
   if (idx >= 0) state.cards[idx] = updated;
   state.deck[state.currentIndex] = updated;
   renderCurrentCard();
   showToast(updated.favorite ? 'お気に入りに追加しました' : 'お気に入りを解除しました', 1600);
+  scheduleCloudAutoSync();
 }
 
 async function regenerateExampleForCurrent() {
@@ -416,11 +433,13 @@ async function regenerateExampleForCurrent() {
       apiKey: state.settings.apiKey,
       model: state.settings.model
     });
+    const now = Date.now();
     const updated = {
       ...card,
       example: newExample,
       exampleSource: 'generated',
-      updatedAt: Date.now()
+      updatedAt: now,
+      userEditedAt: now
     };
     await saveCard(updated);
     const idx = state.cards.findIndex((c) => c.id === updated.id);
@@ -428,7 +447,7 @@ async function regenerateExampleForCurrent() {
     state.deck[state.currentIndex] = updated;
     renderCurrentCard();
     showToast('新しい例文を生成しました');
-    scheduleGitHubAutoSync();
+    scheduleCloudAutoSync();
   } catch (err) {
     showToast(err.message || '例文の生成に失敗しました', 3400);
   } finally {
@@ -543,9 +562,20 @@ function renderSettings() {
 
   els.inputApiKey.value = state.settings.apiKey || '';
   els.inputModel.value = state.settings.model || 'gpt-6-luna';
+  els.inputGasUrl.value = state.settings.gasSyncUrl || '';
+  els.inputGasSecret.value = state.settings.gasSyncSecret || '';
   els.inputGhRepo.value = state.settings.githubRepo || 'homesizelee/lexicon-app';
   els.inputGhToken.value = state.settings.githubToken || '';
-  els.toggleGhAutoSync.checked = Boolean(state.settings.githubAutoSync);
+  els.toggleAutoCloudSync.checked = Boolean(state.settings.autoCloudSync);
+  updateSyncProviderUI(state.settings.syncProvider || 'google_drive');
+  const lastSync = getLastSyncInfo();
+  if (lastSync && els.cloudSyncResult && els.cloudSyncResult.classList.contains('hidden')) {
+    const d = new Date(lastSync.at);
+    const providerName = lastSync.provider === 'google_drive' ? 'Google Drive' : 'GitHub';
+    els.cloudSyncResult.className = 'status-hint ok';
+    els.cloudSyncResult.textContent = `最終同期 (${providerName}): ${d.toLocaleString('ja-JP')}`;
+    els.cloudSyncResult.classList.remove('hidden');
+  }
   els.toggleAutoGen.checked = Boolean(state.settings.autoGenerateOnSave);
   els.toggleShowReading.checked = Boolean(state.settings.showReadingOnFront);
   els.toggleAutoSpeak.checked = Boolean(state.settings.autoSpeak);
@@ -738,7 +768,8 @@ async function handleSaveCardForm(e) {
     exampleSource,
     note: els.fieldNote.value.trim(),
     createdAt: existing ? existing.createdAt : now,
-    updatedAt: now
+    updatedAt: now,
+    userEditedAt: now
   });
 
   await saveCard(cardData);
@@ -771,7 +802,7 @@ async function handleSaveCardForm(e) {
   if (state.activeTab === 'study') renderCurrentCard();
   if (state.activeTab === 'library') renderLibrary();
   if (state.activeTab === 'settings') renderSettings();
-  scheduleGitHubAutoSync();
+  scheduleCloudAutoSync();
 }
 
 async function handleDeleteCurrentModalCard() {
@@ -779,6 +810,7 @@ async function handleDeleteCurrentModalCard() {
   if (!id) return;
   if (!confirm('このカードを削除しますか？')) return;
   await deleteCardById(id);
+  recordTombstone(id);
   state.cards = state.cards.filter((c) => c.id !== id);
   state.deck = state.deck.filter((c) => c.id !== id);
   if (state.currentIndex >= state.deck.length) {
@@ -790,58 +822,98 @@ async function handleDeleteCurrentModalCard() {
   if (state.activeTab === 'study') renderCurrentCard();
   if (state.activeTab === 'library') renderLibrary();
   if (state.activeTab === 'settings') renderSettings();
-  scheduleGitHubAutoSync();
+  scheduleCloudAutoSync();
 }
 
-// ================= GitHub Auto Sync =================
-let ghSyncTimer = null;
-let ghSyncInFlight = false;
+// ================= Composite Cloud Auto Sync (Google Drive GAS / GitHub) =================
+let cloudSyncTimer = null;
+let cloudSyncInFlight = false;
+let lastAutoPullAt = 0;
 
-function scheduleGitHubAutoSync() {
-  if (!state.settings.githubToken || !state.settings.githubAutoSync) return;
-  clearTimeout(ghSyncTimer);
-  ghSyncTimer = setTimeout(() => {
-    runGitHubSync({ silent: true });
-  }, 1400);
+function updateSyncProviderUI(provider) {
+  document.querySelectorAll('[data-sync-provider]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.syncProvider === provider);
+  });
+  els.syncPanelGas.classList.toggle('hidden', provider !== 'google_drive');
+  els.syncPanelGh.classList.toggle('hidden', provider !== 'github');
 }
 
-async function runGitHubSync({ silent = false } = {}) {
-  if (ghSyncInFlight) return;
-  if (!state.settings.githubToken || !state.settings.githubRepo) {
-    if (!silent) showToast('GitHubリポジトリとトークンを設定してください');
+function scheduleCloudAutoSync() {
+  if (!state.settings.autoCloudSync || !isSyncConfigured(state.settings)) return;
+  clearTimeout(cloudSyncTimer);
+  cloudSyncTimer = setTimeout(() => {
+    triggerCloudSync({ silent: true });
+  }, 1600);
+}
+
+async function triggerCloudSync({ silent = false } = {}) {
+  if (cloudSyncInFlight) return;
+  if (!isSyncConfigured(state.settings)) {
+    if (!silent) {
+      showToast('設定画面で Google Drive または GitHub の同期設定を入力してください');
+      switchTab('settings');
+    }
     return;
   }
-  ghSyncInFlight = true;
-  if (!silent && els.ghSyncResult) {
-    els.ghSyncResult.className = 'status-hint';
-    els.ghSyncResult.textContent = 'GitHubと同期中…';
-    els.ghSyncResult.classList.remove('hidden');
+  cloudSyncInFlight = true;
+  els.btnHeaderSync?.classList.add('syncing');
+  els.btnHeaderSync?.classList.remove('sync-ok');
+
+  if (!silent && els.cloudSyncResult) {
+    els.cloudSyncResult.className = 'status-hint';
+    const label = state.settings.syncProvider === 'google_drive' ? 'Google Drive' : 'GitHub';
+    els.cloudSyncResult.textContent = `${label} と同期中…`;
+    els.cloudSyncResult.classList.remove('hidden');
   }
+
   try {
-    const res = await syncWithGitHub(state.cards, state.settings);
-    state.cards = res.cards;
+    const { nextState, info } = await runCloudSync(
+      { cards: state.cards, stats: state.stats },
+      state.settings
+    );
+    state.cards = nextState.cards;
+    state.stats = saveStats(nextState.stats);
+    await replaceAllCards(state.cards);
+
     const curId = getCurrentCard()?.id || null;
     buildStudyDeck({ preserveCardId: curId });
     if (state.activeTab === 'library') renderLibrary();
     if (state.activeTab === 'settings') renderSettings();
-    const msg = `GitHub同期完了（計${res.totalCount}件）`;
-    if (!silent && els.ghSyncResult) {
-      els.ghSyncResult.className = 'status-hint ok';
-      els.ghSyncResult.textContent = msg;
-    } else {
-      showToast('GitHubへ自動反映しました', 2000);
+
+    const providerName = info.provider === 'google_drive' ? 'Google Drive' : 'GitHub';
+    const timeStr = new Date(info.at).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' });
+    const diffStr = (info.addedItems || info.updatedItems)
+      ? `（新規${info.addedItems}・更新${info.updatedItems}）`
+      : '';
+    const msg = `${providerName} 同期完了 ${timeStr}${diffStr}`;
+
+    els.btnHeaderSync?.classList.add('sync-ok');
+    if (els.cloudSyncResult) {
+      els.cloudSyncResult.className = 'status-hint ok';
+      els.cloudSyncResult.textContent = msg;
+      els.cloudSyncResult.classList.remove('hidden');
+    }
+    if (!silent) {
+      showToast(msg, 2400);
+    } else if (info.addedItems > 0 || info.updatedItems > 0) {
+      showToast(`${providerName} から反映しました${diffStr}`, 2200);
     }
   } catch (err) {
-    if (!silent && els.ghSyncResult) {
-      els.ghSyncResult.className = 'status-hint err';
-      els.ghSyncResult.textContent = err.message || '同期に失敗しました';
-    } else {
-      showToast(`GitHub同期エラー: ${err.message}`, 3200);
+    if (els.cloudSyncResult) {
+      els.cloudSyncResult.className = 'status-hint err';
+      els.cloudSyncResult.textContent = err.message || '同期に失敗しました';
+      els.cloudSyncResult.classList.remove('hidden');
+    }
+    if (!silent) {
+      showToast(err.message || 'クラウド同期に失敗しました', 3400);
     }
   } finally {
-    ghSyncInFlight = false;
+    cloudSyncInFlight = false;
+    els.btnHeaderSync?.classList.remove('syncing');
   }
 }
+
+window.lexiconTriggerSync = () => triggerCloudSync({ silent: false });
 
 // ================= Touch Swipe & Flip Gestures =================
 function setupCardGestures() {
@@ -908,6 +980,7 @@ function bindEvents() {
   });
 
   // Header
+  els.btnHeaderSync.addEventListener('click', () => triggerCloudSync({ silent: false }));
   els.btnOpenAdd.addEventListener('click', () => openCardModal(null));
   els.btnShuffle.addEventListener('click', () => {
     if (state.deck.length <= 1) return;
@@ -1143,34 +1216,77 @@ function bindEvents() {
     state.settings = saveSettings({ autoSpeak: els.toggleAutoSpeak.checked });
   });
 
-  // GitHub Sync Settings
+  // Cloud Sync Settings (Google Drive GAS / GitHub)
+  document.querySelectorAll('[data-sync-provider]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const provider = btn.dataset.syncProvider;
+      state.settings = saveSettings({ syncProvider: provider });
+      updateSyncProviderUI(provider);
+    });
+  });
+
+  els.btnToggleGasVis.addEventListener('click', () => {
+    const isPw = els.inputGasSecret.type === 'password';
+    els.inputGasSecret.type = isPw ? 'text' : 'password';
+    els.btnToggleGasVis.textContent = isPw ? '隠す' : '表示';
+  });
+
   els.btnToggleGhVis.addEventListener('click', () => {
     const isPw = els.inputGhToken.type === 'password';
     els.inputGhToken.type = isPw ? 'text' : 'password';
     els.btnToggleGhVis.textContent = isPw ? '隠す' : '表示';
   });
 
-  els.toggleGhAutoSync.addEventListener('change', () => {
-    state.settings = saveSettings({ githubAutoSync: els.toggleGhAutoSync.checked });
+  els.btnCopyGasCode.addEventListener('click', async () => {
+    try {
+      const res = await fetch('./cloud/google_drive_sync.gs');
+      if (!res.ok) throw new Error('取得失敗');
+      const code = await res.text();
+      await navigator.clipboard.writeText(code);
+      showToast('Google Apps Script コードをコピーしました！', 2800);
+    } catch {
+      showToast('コピーに失敗しました（cloud/google_drive_sync.gs を開いてコピーしてください）', 3400);
+    }
   });
 
-  els.btnSaveGh.addEventListener('click', () => {
-    state.settings = saveSettings({
-      githubRepo: els.inputGhRepo.value.trim() || 'homesizelee/lexicon-app',
-      githubToken: els.inputGhToken.value.trim(),
-      githubAutoSync: els.toggleGhAutoSync.checked
-    });
-    showToast('GitHub同期設定を保存しました');
+  els.toggleAutoCloudSync.addEventListener('change', () => {
+    state.settings = saveSettings({ autoCloudSync: els.toggleAutoCloudSync.checked });
   });
 
-  els.btnSyncGhNow.addEventListener('click', () => {
+  const collectAndSaveSyncSettings = () => {
+    const activeProviderBtn = document.querySelector('[data-sync-provider].active');
+    const syncProvider = activeProviderBtn ? activeProviderBtn.dataset.syncProvider : (state.settings.syncProvider || 'google_drive');
     state.settings = saveSettings({
+      syncProvider,
+      gasSyncUrl: els.inputGasUrl.value.trim(),
+      gasSyncSecret: els.inputGasSecret.value.trim(),
       githubRepo: els.inputGhRepo.value.trim() || 'homesizelee/lexicon-app',
       githubToken: els.inputGhToken.value.trim(),
-      githubAutoSync: els.toggleGhAutoSync.checked
+      autoCloudSync: els.toggleAutoCloudSync.checked
     });
-    runGitHubSync({ silent: false });
+  };
+
+  els.btnSaveSync.addEventListener('click', () => {
+    collectAndSaveSyncSettings();
+    showToast('クラウド同期設定を端末内に保存しました');
   });
+
+  els.btnSyncNow.addEventListener('click', () => {
+    collectAndSaveSyncSettings();
+    triggerCloudSync({ silent: false });
+  });
+
+  // Auto-sync when returning to the app on iPhone or Mac (throttled to 15s)
+  const handleResumeSync = () => {
+    if (document.visibilityState === 'hidden') return;
+    if (!state.settings.autoCloudSync || !isSyncConfigured(state.settings)) return;
+    const now = Date.now();
+    if (now - lastAutoPullAt < 15000) return;
+    lastAutoPullAt = now;
+    triggerCloudSync({ silent: true });
+  };
+  document.addEventListener('visibilitychange', handleResumeSync);
+  window.addEventListener('focus', handleResumeSync);
 
   // Export / Import / Reset
   els.btnExportJson.addEventListener('click', () => {
@@ -1265,8 +1381,11 @@ async function init() {
     buildStudyDeck();
     renderSettings();
 
-    // Auto-pull any newly added cards or updated examples from GitHub Pages seed_cards.json
-    const synced = await syncFromSeed(state.cards);
+    // 1. Auto-pull any newly added cards or updated examples from GitHub Pages / local seed_cards.json
+    const synced = await syncFromSeed(state.cards, {
+      remoteSeedUrl: state.settings.remoteSeedUrl,
+      tombstones: loadTombstones()
+    });
     if (synced.addedCount > 0 || synced.updatedCount > 0) {
       const curId = getCurrentCard()?.id || null;
       state.cards = synced.cards;
@@ -1276,7 +1395,13 @@ async function init() {
       const parts = [];
       if (synced.addedCount > 0) parts.push(`新規 ${synced.addedCount}件`);
       if (synced.updatedCount > 0) parts.push(`更新 ${synced.updatedCount}件`);
-      showToast(`最新データを自動反映しました（${parts.join('・')}）`, 3000);
+      showToast(`最新コーパスを自動反映しました（${parts.join('・')}）`, 3000);
+    }
+
+    // 2. Auto-sync personal progress & user cards via Google Drive (GAS) or GitHub
+    if (state.settings.autoCloudSync && isSyncConfigured(state.settings)) {
+      lastAutoPullAt = Date.now();
+      triggerCloudSync({ silent: true });
     }
   } catch (err) {
     console.error(err);

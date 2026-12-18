@@ -22,6 +22,13 @@
         <span id="headerCounter" class="header-counter">0 / 0</span>
       </div>
       <div class="header-actions">
+        <button id="btnHeaderSync" class="icon-btn" type="button" title="クラウド同期 (Cmd+S)" aria-label="クラウド同期">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="23 4 23 10 17 10"></polyline>
+            <polyline points="1 20 1 14 7 14"></polyline>
+            <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+          </svg>
+        </button>
         <button id="btnShuffle" class="icon-btn" type="button" title="シャッフル" aria-label="シャッフル">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <polyline points="16 3 21 3 21 8"></polyline>
@@ -305,35 +312,64 @@
             <div id="apiTestResult" class="status-hint hidden"></div>
           </div>
 
-          <!-- GitHub Auto Sync -->
+          <!-- Cloud Auto Sync (Mac Desktop <-> iPhone PWA) -->
           <div class="settings-card">
-            <div class="settings-card-title">GitHub 自動同期（任意）</div>
+            <div class="settings-card-title">Mac ⇄ iPhone クラウド自動同期</div>
             <p class="settings-desc">
-              GitHub側の新しいカードや例文はアプリ起動時に自動で取り込まれます。さらにこの端末で追加・編集した内容や新しく生成した例文もGitHubへ自動反映したい場合は、リポジトリ専用トークンを設定してください。
+              <strong>Google Drive（Apps Script・非公開）</strong>または <strong>GitHub</strong> を使って、Mac版アプリとiPhone間で学習履歴・習得度・追加カード・AI生成例文を自動双方向同期します（GitHub Pagesの最新コーパスも起動時に自動反映）。
             </p>
             <div class="field-group">
-              <label for="inputGhRepo">リポジトリ（owner/repo）</label>
-              <input id="inputGhRepo" type="text" value="homesizelee/lexicon-app" placeholder="homesizelee/lexicon-app" autocomplete="off" spellcheck="false" />
-            </div>
-            <div class="field-group">
-              <label for="inputGhToken">GitHub Token（任意・Contents読み書き権限）</label>
-              <div class="secret-input-row">
-                <input id="inputGhToken" type="password" placeholder="github_pat_... / ghp_..." autocomplete="off" spellcheck="false" />
-                <button id="btnToggleGhVis" class="secondary-btn compact-btn" type="button">表示</button>
+              <label>同期方式</label>
+              <div class="segmented" id="syncProviderSeg">
+                <button type="button" class="seg-btn active" data-sync-provider="google_drive">Google Drive</button>
+                <button type="button" class="seg-btn" data-sync-provider="github">GitHub</button>
+                <button type="button" class="seg-btn" data-sync-provider="none">オフ</button>
               </div>
             </div>
+
+            <!-- Google Drive (Apps Script) Panel -->
+            <div id="syncPanelGas" class="sync-subpanel">
+              <div class="field-group">
+                <label for="inputGasUrl">Google Apps Script ウェブアプリURL</label>
+                <input id="inputGasUrl" type="text" placeholder="https://script.google.com/macros/s/.../exec" autocomplete="off" spellcheck="false" />
+              </div>
+              <div class="field-group">
+                <label for="inputGasSecret">合言葉（SECRET_TOKEN）</label>
+                <div class="secret-input-row">
+                  <input id="inputGasSecret" type="password" placeholder="スクリプトに設定した合言葉" autocomplete="off" spellcheck="false" />
+                  <button id="btnToggleGasVis" class="secondary-btn compact-btn" type="button">表示</button>
+                </div>
+              </div>
+              <button id="btnCopyGasCode" class="secondary-btn full-btn" type="button">Google Apps Script コードをコピー（約2分で設定）</button>
+            </div>
+
+            <!-- GitHub Panel -->
+            <div id="syncPanelGh" class="sync-subpanel hidden">
+              <div class="field-group">
+                <label for="inputGhRepo">リポジトリ（owner/repo）</label>
+                <input id="inputGhRepo" type="text" value="homesizelee/lexicon-app" placeholder="homesizelee/lexicon-app" autocomplete="off" spellcheck="false" />
+              </div>
+              <div class="field-group">
+                <label for="inputGhToken">GitHub Token（Contents読み書き権限）</label>
+                <div class="secret-input-row">
+                  <input id="inputGhToken" type="password" placeholder="github_pat_... / ghp_..." autocomplete="off" spellcheck="false" />
+                  <button id="btnToggleGhVis" class="secondary-btn compact-btn" type="button">表示</button>
+                </div>
+              </div>
+            </div>
+
             <label class="toggle-row">
               <div>
-                <div class="toggle-title">追加・例文更新時に自動でGitHubへ反映</div>
-                <div class="toggle-sub">新しいカード追加や例文生成のたびに自動保存します</div>
+                <div class="toggle-title">学習・追加・例文更新時に自動でクラウド同期</div>
+                <div class="toggle-sub">起動時・アプリ復帰時・復習・追加・編集のたびに自動連動します</div>
               </div>
-              <input id="toggleGhAutoSync" type="checkbox" class="ios-switch" />
+              <input id="toggleAutoCloudSync" type="checkbox" class="ios-switch" />
             </label>
             <div class="btn-row">
-              <button id="btnSaveGh" class="primary-btn" type="button">同期設定を保存</button>
-              <button id="btnSyncGhNow" class="secondary-btn" type="button">今すぐ同期</button>
+              <button id="btnSaveSync" class="primary-btn" type="button">同期設定を保存</button>
+              <button id="btnSyncNow" class="secondary-btn" type="button">今すぐ同期</button>
             </div>
-            <div id="ghSyncResult" class="status-hint hidden"></div>
+            <div id="cloudSyncResult" class="status-hint hidden"></div>
           </div>
 
           <!-- Study Preferences -->

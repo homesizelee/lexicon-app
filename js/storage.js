@@ -11,10 +11,15 @@ const DEFAULT_SETTINGS = {
   autoGenerateOnSave: true,
   showReadingOnFront: false,
   autoSpeak: false,
+  syncProvider: 'google_drive',
+  gasSyncUrl: '',
+  gasSyncSecret: '',
   githubToken: '',
   githubRepo: 'homesizelee/lexicon-app',
   githubBranch: 'main',
-  githubAutoSync: true
+  githubSyncPath: 'data/lexicon_sync_state.json',
+  autoCloudSync: true,
+  remoteSeedUrl: 'https://homesizelee.github.io/lexicon-app/data/seed_cards.json'
 };
 
 function openDB() {
@@ -58,7 +63,8 @@ export function normalizeCard(raw, idx = 0) {
     lastReviewedAt: typeof raw.lastReviewedAt === 'number' ? raw.lastReviewedAt : 0,
     favorite: Boolean(raw.favorite),
     createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : now - idx,
-    updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : (typeof raw.createdAt === 'number' ? raw.createdAt : 0)
+    updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : (typeof raw.createdAt === 'number' ? raw.createdAt : 0),
+    userEditedAt: typeof raw.userEditedAt === 'number' ? raw.userEditedAt : 0
   };
 }
 
@@ -183,25 +189,42 @@ function mergeRemoteCards(localCards, remoteRawList) {
 }
 
 /**
- * Check ./data/seed_cards.json on startup and automatically merge any newly added cards
- * or updated examples into IndexedDB while preserving local SRS progress & custom cards.
+ * Check seed_cards.json (local bundle + optional GitHub Pages URL for Mac Desktop App)
+ * and automatically merge any newly added cards or updated examples into IndexedDB
+ * while preserving local SRS progress, user edits, and custom cards.
  */
-export async function syncFromSeed(localCards) {
-  try {
-    const res = await fetch(`./data/seed_cards.json?t=${Date.now()}`, { cache: 'no-store' });
-    if (!res.ok) return { cards: localCards, addedCount: 0, updatedCount: 0 };
-    const remoteList = await res.json();
-    if (!Array.isArray(remoteList)) return { cards: localCards, addedCount: 0, updatedCount: 0 };
-
-    const { merged, addedCount, updatedCount, changedCards } = mergeRemoteCards(localCards, remoteList);
-    if (changedCards.length > 0) {
-      await bulkSaveCards(changedCards);
-    }
-    return { cards: merged, addedCount, updatedCount };
-  } catch {
-    // Offline or fetch error: keep local cards untouched
-    return { cards: localCards, addedCount: 0, updatedCount: 0 };
+export async function syncFromSeed(localCards, { remoteSeedUrl = '', tombstones = {} } = {}) {
+  const urls = [`./data/seed_cards.json?t=${Date.now()}`];
+  // If running on Mac Desktop App (127.0.0.1), also check GitHub Pages seed for latest updates
+  const isLocalHost = location.hostname === '127.0.0.1' || location.hostname === 'localhost';
+  if (isLocalHost && remoteSeedUrl && remoteSeedUrl.startsWith('https://')) {
+    urls.push(`${remoteSeedUrl}?t=${Date.now()}`);
   }
+
+  let current = localCards;
+  let totalAdded = 0;
+  let totalUpdated = 0;
+
+  for (const url of urls) {
+    try {
+      const res = await fetch(url, { cache: 'no-store' });
+      if (!res.ok) continue;
+      const remoteList = await res.json();
+      if (!Array.isArray(remoteList)) continue;
+      const filteredRemote = remoteList.filter((item) => !tombstones[item.id]);
+      const { merged, addedCount, updatedCount, changedCards } = mergeRemoteCards(current, filteredRemote);
+      if (changedCards.length > 0) {
+        await bulkSaveCards(changedCards);
+        current = merged;
+        totalAdded += addedCount;
+        totalUpdated += updatedCount;
+      }
+    } catch {
+      // Offline or unreachable: gracefully skip
+    }
+  }
+
+  return { cards: current, addedCount: totalAdded, updatedCount: totalUpdated };
 }
 
 function utf8ToBase64(str) {
@@ -472,6 +495,11 @@ export function loadStats() {
   } catch {
     return { todayDate: today, todayCount: 0, streak: 0, lastActiveDate: '', totalReviews: 0 };
   }
+}
+
+export function saveStats(stats) {
+  localStorage.setItem(STATS_KEY, JSON.stringify(stats || {}));
+  return stats;
 }
 
 export function recordReviewStat() {

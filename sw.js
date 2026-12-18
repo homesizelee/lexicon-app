@@ -1,12 +1,14 @@
-const CACHE_NAME = 'lexicon-pwa-v2';
+const CACHE_NAME = 'lexicon-pwa-v3';
 const ASSETS = [
   './',
   './index.html',
   './styles.css',
   './manifest.json',
   './js/storage.js',
+  './js/sync.js',
   './js/ai.js',
   './js/app.js',
+  './cloud/google_drive_sync.gs',
   './data/seed_cards.json',
   './icons/icon-180.png',
   './icons/icon-192.png',
@@ -31,7 +33,6 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
-  // Never intercept external API calls (OpenAI / GitHub API)
   if (url.origin !== self.location.origin) {
     return;
   }
