@@ -24,9 +24,19 @@ import {
 
 import {
   generateCardFields,
-  generateFreshExample,
+  generateExtraExample,
   testApiConnection
 } from './ai.js';
+
+import {
+  speakText as audioSpeakText,
+  stopSpeaking,
+  initVoices,
+  OPENAI_TTS_MODELS,
+  OPENAI_TTS_VOICES,
+  getAudioCacheStats,
+  clearAudioCache
+} from './audio.js';
 
 // ================= State =================
 const state = {
@@ -81,6 +91,7 @@ const els = {
   frontMasteryDot: $('frontMasteryDot'),
   btnFrontSpeak: $('btnFrontSpeak'),
   btnFrontFav: $('btnFrontFav'),
+  btnFrontExclude: $('btnFrontExclude'),
   frontTerm: $('frontTerm'),
   frontReadingWrap: $('frontReadingWrap'),
   btnRevealReading: $('btnRevealReading'),
@@ -92,6 +103,7 @@ const els = {
   btnBackSpeak: $('btnBackSpeak'),
   btnBackEdit: $('btnBackEdit'),
   btnBackFav: $('btnBackFav'),
+  btnBackExclude: $('btnBackExclude'),
   backExplainLabel: $('backExplainLabel'),
   backExplanation: $('backExplanation'),
   backExampleLabel: $('backExampleLabel'),
@@ -99,6 +111,7 @@ const els = {
   btnSpeakExample: $('btnSpeakExample'),
   btnRegenExample: $('btnRegenExample'),
   backExample: $('backExample'),
+  backExtraExamples: $('backExtraExamples'),
   backNoteBlock: $('backNoteBlock'),
   backNote: $('backNote'),
 
@@ -112,6 +125,7 @@ const els = {
   // Library
   librarySearch: $('librarySearch'),
   btnClearSearch: $('btnClearSearch'),
+  chipLibExcluded: $('chipLibExcluded'),
   libraryCountLabel: $('libraryCountLabel'),
   btnStudyFiltered: $('btnStudyFiltered'),
   libraryList: $('libraryList'),
@@ -122,12 +136,26 @@ const els = {
   statMastered: $('statMastered'),
   statToday: $('statToday'),
   breakdownRows: $('breakdownRows'),
+  customEndpointGroup: $('customEndpointGroup'),
+  inputCustomEndpoint: $('inputCustomEndpoint'),
   inputApiKey: $('inputApiKey'),
   btnToggleKeyVis: $('btnToggleKeyVis'),
   inputModel: $('inputModel'),
   btnSaveApi: $('btnSaveApi'),
   btnTestApi: $('btnTestApi'),
   apiTestResult: $('apiTestResult'),
+  toggleOpenAITts: $('toggleOpenAITts'),
+  selectTtsModel: $('selectTtsModel'),
+  selectTtsVoiceJa: $('selectTtsVoiceJa'),
+  selectTtsVoiceEn: $('selectTtsVoiceEn'),
+  inputTtsApiKey: $('inputTtsApiKey'),
+  rangeTtsRate: $('rangeTtsRate'),
+  ttsRateLabel: $('ttsRateLabel'),
+  btnSaveTts: $('btnSaveTts'),
+  btnTestTtsJa: $('btnTestTtsJa'),
+  btnTestTtsEn: $('btnTestTtsEn'),
+  audioCacheStats: $('audioCacheStats'),
+  btnClearAudioCache: $('btnClearAudioCache'),
   syncPanelGas: $('syncPanelGas'),
   syncPanelGh: $('syncPanelGh'),
   inputGasUrl: $('inputGasUrl'),
@@ -166,6 +194,7 @@ const els = {
   fieldTags: $('fieldTags'),
   fieldNote: $('fieldNote'),
   btnDeleteCard: $('btnDeleteCard'),
+  btnModalExclude: $('btnModalExclude'),
   btnSaveCard: $('btnSaveCard'),
 
   toast: $('toast')
@@ -189,16 +218,15 @@ const TYPE_LABELS = {
 };
 
 function speakText(text, lang) {
-  if (!text || !('speechSynthesis' in window)) return;
-  try {
-    window.speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance(text);
-    u.lang = lang === 'en' ? 'en-US' : 'ja-JP';
-    u.rate = lang === 'en' ? 0.96 : 1.0;
-    window.speechSynthesis.speak(u);
-  } catch (e) {
-    console.warn('TTS error', e);
-  }
+  if (!text) return;
+  audioSpeakText(text, lang, state.settings, {
+    onFallback: (err) => {
+      showToast(`OpenAI音声フォールバック: ${err?.message || '標準音声で再生'}`, 2400);
+    },
+    onSource: () => {
+      if (state.activeTab === 'settings') refreshAudioCacheStatsUI();
+    }
+  });
 }
 
 function escapeHtml(str) {
@@ -222,6 +250,7 @@ function shuffleArray(arr) {
 function buildStudyDeck({ preserveCardId = null, customList = null } = {}) {
   const now = Date.now();
   let list = customList ? [...customList] : state.cards.filter((c) => {
+    if (c.excluded) return false;
     if (state.studyFilter.lang !== 'all' && c.language !== state.studyFilter.lang) return false;
     if (state.studyFilter.type !== 'all' && c.type !== state.studyFilter.type) return false;
     if (state.studyFilter.queue === 'unmastered' && c.mastery === 2) return false;
@@ -289,9 +318,13 @@ function renderCurrentCard() {
   els.frontTypeBadge.textContent = TYPE_LABELS[card.type] || '表現';
   els.frontMasteryDot.className = `mastery-dot m-${card.mastery || 0}`;
 
-  // Favorites
+  // Favorites & Exclude indicator
   els.btnFrontFav.classList.toggle('fav-active', Boolean(card.favorite));
   els.btnBackFav.classList.toggle('fav-active', Boolean(card.favorite));
+  els.btnFrontExclude.classList.toggle('excluded-active', Boolean(card.excluded));
+  els.btnBackExclude.classList.toggle('excluded-active', Boolean(card.excluded));
+  els.btnFrontExclude.title = card.excluded ? '除外を解除して学習に戻す' : '学習対象から除外（すでに使いこなしている語）';
+  els.btnBackExclude.title = card.excluded ? '除外を解除して学習に戻す' : '学習対象から除外（すでに使いこなしている語）';
 
   // Front Term dynamic sizing
   const termLen = card.term.length;
@@ -330,12 +363,42 @@ function renderCurrentCard() {
   els.backExplainLabel.textContent = isJa ? '解説' : 'Definition';
   els.backExplanation.textContent = card.explanation || (isJa ? '（解説未登録）' : '(No definition yet)');
 
-  els.backExampleLabel.textContent = isJa ? '例文' : 'Example';
+  const extras = Array.isArray(card.extraExamples) ? card.extraExamples : [];
+  els.backExampleLabel.textContent = extras.length > 0 ? (isJa ? '例文 1' : 'Example 1') : (isJa ? '例文' : 'Example');
   els.backExampleSource.textContent = card.exampleSource === 'original'
     ? (isJa ? '収録例文' : 'Original')
     : (isJa ? '生成例文' : 'Generated');
   els.backExampleSource.classList.toggle('is-original', card.exampleSource === 'original');
   els.backExample.textContent = card.example || (isJa ? '（例文未登録）' : '(No example yet)');
+
+  if (extras.length > 0) {
+    els.backExtraExamples.classList.remove('hidden');
+    els.backExtraExamples.innerHTML = extras
+      .map((ex, idx) => `
+        <div class="extra-example-card" data-extra-id="${escapeHtml(ex.id)}">
+          <div class="example-box-header">
+            <div class="example-meta">
+              <span class="detail-label">${isJa ? `追加例文 ${idx + 2}` : `Extra Example ${idx + 2}`}</span>
+              <span class="source-pill">AI生成</span>
+            </div>
+            <div class="example-actions">
+              <button class="tiny-btn" data-speak-extra="${escapeHtml(ex.id)}" type="button" title="この例文を読み上げ">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                  <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+                </svg>
+              </button>
+              <button class="tiny-btn" data-del-extra="${escapeHtml(ex.id)}" type="button" title="この追加例文を削除">✕</button>
+            </div>
+          </div>
+          <p class="example-text">${escapeHtml(ex.example)}</p>
+        </div>
+      `)
+      .join('');
+  } else {
+    els.backExtraExamples.classList.add('hidden');
+    els.backExtraExamples.innerHTML = '';
+  }
 
   if (card.note) {
     els.backNoteBlock.classList.remove('hidden');
@@ -360,6 +423,7 @@ function flipCard(forceState = null) {
 }
 
 function stepCard(delta) {
+  stopSpeaking();
   const total = state.deck.length;
   if (total <= 1) {
     state.isFlipped = false;
@@ -412,11 +476,45 @@ async function toggleFavoriteCurrent() {
   scheduleCloudAutoSync();
 }
 
-async function regenerateExampleForCurrent() {
+async function toggleExcludeCard(targetCard) {
+  if (!targetCard) return;
+  const now = Date.now();
+  const nextExcluded = !Boolean(targetCard.excluded);
+  const updated = {
+    ...targetCard,
+    excluded: nextExcluded,
+    excludedAt: now,
+    updatedAt: now
+  };
+  await saveCard(updated);
+  const idx = state.cards.findIndex((c) => c.id === updated.id);
+  if (idx >= 0) state.cards[idx] = updated;
+
+  if (nextExcluded) {
+    const dIdx = state.deck.findIndex((c) => c.id === updated.id);
+    if (dIdx >= 0) {
+      state.deck.splice(dIdx, 1);
+      if (state.currentIndex >= state.deck.length) {
+        state.currentIndex = Math.max(0, state.deck.length - 1);
+      }
+      state.isFlipped = false;
+    }
+    showToast(`「${updated.term}」を学習対象から除外しました（一覧→除外済から復元可）`, 2600);
+  } else {
+    showToast(`「${updated.term}」を学習対象に戻しました`, 2000);
+  }
+
+  if (state.activeTab === 'study') renderCurrentCard();
+  if (state.activeTab === 'library') renderLibrary();
+  if (state.activeTab === 'settings') renderSettings();
+  scheduleCloudAutoSync();
+}
+
+async function addExtraExampleForCurrent() {
   const card = getCurrentCard();
   if (!card) return;
   if (!state.settings.apiKey) {
-    showToast('設定画面でOpenAI APIキーを設定してください');
+    showToast('設定画面で API キーを設定してください');
     switchTab('settings');
     return;
   }
@@ -425,28 +523,28 @@ async function regenerateExampleForCurrent() {
   btn.disabled = true;
   btn.textContent = '生成中…';
   try {
-    const newExample = await generateFreshExample({
-      term: card.term,
-      language: card.language,
-      explanation: card.explanation,
-      previousExample: card.example,
-      apiKey: state.settings.apiKey,
-      model: state.settings.model
+    const newExampleText = await generateExtraExample({
+      settings: state.settings,
+      card
     });
     const now = Date.now();
+    const newItem = {
+      id: `ex_${now}_${Math.random().toString(36).slice(2, 6)}`,
+      example: newExampleText,
+      createdAt: now
+    };
+    const nextExtras = [...(card.extraExamples || []), newItem];
     const updated = {
       ...card,
-      example: newExample,
-      exampleSource: 'generated',
-      updatedAt: now,
-      userEditedAt: now
+      extraExamples: nextExtras,
+      updatedAt: now
     };
     await saveCard(updated);
     const idx = state.cards.findIndex((c) => c.id === updated.id);
     if (idx >= 0) state.cards[idx] = updated;
     state.deck[state.currentIndex] = updated;
     renderCurrentCard();
-    showToast('新しい例文を生成しました');
+    showToast(`追加例文を保存しました（計${1 + nextExtras.length}件）`);
     scheduleCloudAutoSync();
   } catch (err) {
     showToast(err.message || '例文の生成に失敗しました', 3400);
@@ -456,17 +554,43 @@ async function regenerateExampleForCurrent() {
   }
 }
 
+async function deleteExtraExampleForCurrent(extraId) {
+  const card = getCurrentCard();
+  if (!card || !extraId) return;
+  const nextExtras = (card.extraExamples || []).filter((ex) => ex.id !== extraId);
+  const updated = {
+    ...card,
+    extraExamples: nextExtras,
+    updatedAt: Date.now()
+  };
+  await saveCard(updated);
+  recordTombstone(extraId);
+  const idx = state.cards.findIndex((c) => c.id === updated.id);
+  if (idx >= 0) state.cards[idx] = updated;
+  state.deck[state.currentIndex] = updated;
+  renderCurrentCard();
+  showToast('追加例文を削除しました', 1800);
+  scheduleCloudAutoSync();
+}
+
 // ================= Library View =================
 function getFilteredLibraryCards() {
   const q = state.libFilter.query.trim().toLowerCase();
+  const showingExcluded = state.libFilter.status === 'excluded';
   return state.cards.filter((c) => {
+    if (showingExcluded) {
+      if (!c.excluded) return false;
+    } else {
+      if (c.excluded) return false;
+    }
     if (state.libFilter.lang !== 'all' && c.language !== state.libFilter.lang) return false;
     if (state.libFilter.type !== 'all' && c.type !== state.libFilter.type) return false;
     if (state.libFilter.status === 'fav' && !c.favorite) return false;
     if (state.libFilter.status === 'unmastered' && c.mastery === 2) return false;
     if (state.libFilter.status === 'mastered' && c.mastery !== 2) return false;
     if (q) {
-      const hay = `${c.term} ${c.reading} ${c.explanation} ${c.example} ${(c.tags || []).join(' ')} ${c.note}`.toLowerCase();
+      const extrasTxt = (c.extraExamples || []).map((e) => e.example).join(' ');
+      const hay = `${c.term} ${c.reading} ${c.explanation} ${c.example} ${extrasTxt} ${(c.tags || []).join(' ')} ${c.note}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -474,6 +598,10 @@ function getFilteredLibraryCards() {
 }
 
 function renderLibrary() {
+  const excludedTotal = state.cards.filter((c) => c.excluded).length;
+  if (els.chipLibExcluded) {
+    els.chipLibExcluded.textContent = `除外済 (${excludedTotal})`;
+  }
   const filtered = getFilteredLibraryCards();
   els.libraryCountLabel.textContent = `${filtered.length}件`;
   if (state.activeTab === 'library') {
@@ -482,7 +610,10 @@ function renderLibrary() {
 
   const slice = filtered.slice(0, state.libVisibleCount);
   if (slice.length === 0) {
-    els.libraryList.innerHTML = `<div class="empty-state"><div class="empty-icon">⌕</div><h2>一致するカードがありません</h2><p>検索キーワードやフィルター条件を変更してみてください。</p></div>`;
+    const emptyMsg = state.libFilter.status === 'excluded'
+      ? '除外済みのカードはありません。すでに使いこなしている言葉はカード画面の目隠しアイコンから除外できます。'
+      : '検索キーワードやフィルター条件を変更してみてください。';
+    els.libraryList.innerHTML = `<div class="empty-state"><div class="empty-icon">⌕</div><h2>一致するカードがありません</h2><p>${emptyMsg}</p></div>`;
     els.btnLoadMore.classList.add('hidden');
     return;
   }
@@ -491,6 +622,12 @@ function renderLibrary() {
     .map((c) => {
       const isJa = c.language === 'ja';
       const star = c.favorite ? '<span style="color:var(--star);font-size:12px;">★</span>' : '';
+      const exCount = (c.extraExamples?.length || 0);
+      const exBadge = exCount > 0 ? `<span class="badge badge-type">例文${1 + exCount}</span>` : '';
+      const exclBadge = c.excluded ? '<span class="badge badge-muted">除外済</span>' : '';
+      const restoreBtn = c.excluded
+        ? `<div class="lib-item-actions"><span class="library-count">学習デッキから除外中</span><span class="restore-btn" data-restore-id="${escapeHtml(c.id)}">学習に戻す</span></div>`
+        : '';
       return `
         <button class="lib-item" data-card-id="${escapeHtml(c.id)}" type="button">
           <div class="lib-item-top">
@@ -499,12 +636,15 @@ function renderLibrary() {
             </div>
             <div class="lib-item-badges">
               ${star}
+              ${exclBadge}
+              ${exBadge}
               <span class="badge ${isJa ? 'badge-ja' : 'badge-en'}">${isJa ? 'JP' : 'EN'}</span>
               <span class="badge badge-type">${TYPE_LABELS[c.type] || '表現'}</span>
               <span class="mastery-dot m-${c.mastery || 0}"></span>
             </div>
           </div>
           <div class="lib-item-desc">${escapeHtml(c.explanation || c.example)}</div>
+          ${restoreBtn}
         </button>
       `;
     })
@@ -519,14 +659,60 @@ function renderLibrary() {
 }
 
 // ================= Settings & Stats View =================
+function populateTtsDropdowns() {
+  if (els.selectTtsModel && !els.selectTtsModel.options.length) {
+    els.selectTtsModel.innerHTML = OPENAI_TTS_MODELS.map(
+      (m) => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.label)}</option>`
+    ).join('');
+  }
+  const voiceOpts = OPENAI_TTS_VOICES.map(
+    (v) => `<option value="${escapeHtml(v.id)}">${escapeHtml(v.label)}</option>`
+  ).join('');
+  if (els.selectTtsVoiceJa && !els.selectTtsVoiceJa.options.length) {
+    els.selectTtsVoiceJa.innerHTML = voiceOpts;
+  }
+  if (els.selectTtsVoiceEn && !els.selectTtsVoiceEn.options.length) {
+    els.selectTtsVoiceEn.innerHTML = voiceOpts;
+  }
+}
+
+async function refreshAudioCacheStatsUI() {
+  if (!els.audioCacheStats) return;
+  const stats = await getAudioCacheStats();
+  const mb = (stats.bytes / (1024 * 1024)).toFixed(2);
+  els.audioCacheStats.textContent = `音声キャッシュ: ${stats.count}件 (${mb} MB)`;
+}
+
+function updateAiProviderUI(provider) {
+  document.querySelectorAll('[data-ai-provider]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.aiProvider === provider);
+  });
+  els.customEndpointGroup?.classList.toggle('hidden', provider !== 'custom');
+  if (provider === 'gemini') {
+    els.inputApiKey.placeholder = 'AIza... (Google Gemini API Key)';
+    els.inputModel.placeholder = 'gemini-2.5-flash / gemini-2.5-pro';
+  } else if (provider === 'custom') {
+    els.inputApiKey.placeholder = 'API Key';
+    els.inputModel.placeholder = 'model-name';
+  } else {
+    els.inputApiKey.placeholder = 'sk-proj-... (OpenAI API Key)';
+    els.inputModel.placeholder = 'gpt-6-luna / gpt-4o';
+  }
+}
+
 function renderSettings() {
-  const total = state.cards.length;
-  const mastered = state.cards.filter((c) => c.mastery === 2).length;
-  const jaCards = state.cards.filter((c) => c.language === 'ja');
-  const enCards = state.cards.filter((c) => c.language === 'en');
-  const words = state.cards.filter((c) => c.type === 'word').length;
-  const exprs = state.cards.filter((c) => c.type === 'expression').length;
-  const passages = state.cards.filter((c) => c.type === 'passage').length;
+  populateTtsDropdowns();
+
+  const activeCards = state.cards.filter((c) => !c.excluded);
+  const excludedCount = state.cards.length - activeCards.length;
+  const total = activeCards.length;
+  const mastered = activeCards.filter((c) => c.mastery === 2).length;
+  const jaCards = activeCards.filter((c) => c.language === 'ja');
+  const enCards = activeCards.filter((c) => c.language === 'en');
+  const words = activeCards.filter((c) => c.type === 'word').length;
+  const exprs = activeCards.filter((c) => c.type === 'expression').length;
+  const passages = activeCards.filter((c) => c.type === 'passage').length;
+  const localExtraCount = state.cards.reduce((acc, c) => acc + (c.extraExamples?.length || 0), 0);
 
   els.statTotal.textContent = total;
   els.statMastered.textContent = mastered;
@@ -536,16 +722,18 @@ function renderSettings() {
   }
 
   const rows = [
-    { label: '日本語', count: jaCards.length, color: 'var(--ja-color)' },
-    { label: 'English', count: enCards.length, color: 'var(--en-color)' },
+    { label: '日本語（学習対象）', count: jaCards.length, color: 'var(--ja-color)' },
+    { label: 'English（学習対象）', count: enCards.length, color: 'var(--en-color)' },
     { label: '単語', count: words, color: '#9ba3b0' },
     { label: '表現・フレーズ', count: exprs, color: '#8299b5' },
-    { label: '例文・名文', count: passages, color: '#80be99' }
+    { label: '例文・名文', count: passages, color: '#80be99' },
+    { label: `除外済み（総収録 ${state.cards.length}件中）`, count: excludedCount, color: 'var(--coral)' }
   ];
 
   els.breakdownRows.innerHTML = rows
     .map((r) => {
-      const pct = total > 0 ? Math.round((r.count / total) * 100) : 0;
+      const denom = r.label.startsWith('除外済み') ? Math.max(1, state.cards.length) : Math.max(1, total);
+      const pct = Math.round((r.count / denom) * 100);
       return `
         <div class="breakdown-row">
           <div class="breakdown-meta">
@@ -560,8 +748,25 @@ function renderSettings() {
     })
     .join('');
 
+  // AI settings
+  const provider = state.settings.provider || 'openai';
+  updateAiProviderUI(provider);
   els.inputApiKey.value = state.settings.apiKey || '';
-  els.inputModel.value = state.settings.model || 'gpt-6-luna';
+  els.inputModel.value = state.settings.model || (provider === 'gemini' ? 'gemini-2.5-flash' : 'gpt-6-luna');
+  els.inputCustomEndpoint.value = state.settings.customEndpoint || '';
+
+  // Audio / TTS settings
+  els.toggleOpenAITts.checked = state.settings.useOpenAITts !== false;
+  els.selectTtsModel.value = state.settings.openAITtsModel || 'gpt-4o-mini-tts';
+  els.selectTtsVoiceJa.value = state.settings.openAITtsVoiceJa || 'coral';
+  els.selectTtsVoiceEn.value = state.settings.openAITtsVoiceEn || 'sage';
+  els.inputTtsApiKey.value = state.settings.openAITtsApiKey || '';
+  const rate = Number(state.settings.ttsRate) || 0.95;
+  els.rangeTtsRate.value = String(rate);
+  els.ttsRateLabel.textContent = `${rate.toFixed(2)}x`;
+  refreshAudioCacheStatsUI();
+
+  // Cloud Sync settings
   els.inputGasUrl.value = state.settings.gasSyncUrl || '';
   els.inputGasSecret.value = state.settings.gasSyncSecret || '';
   els.inputGhRepo.value = state.settings.githubRepo || 'homesizelee/lexicon-app';
@@ -572,8 +777,9 @@ function renderSettings() {
   if (lastSync && els.cloudSyncResult && els.cloudSyncResult.classList.contains('hidden')) {
     const d = new Date(lastSync.at);
     const providerName = lastSync.provider === 'google_drive' ? 'Google Drive' : 'GitHub';
+    const exInfo = ` · 追加例文 ${localExtraCount}件 · 除外 ${excludedCount}件`;
     els.cloudSyncResult.className = 'status-hint ok';
-    els.cloudSyncResult.textContent = `最終同期 (${providerName}): ${d.toLocaleString('ja-JP')}`;
+    els.cloudSyncResult.textContent = `最終同期 (${providerName}): ${d.toLocaleString('ja-JP')}${exInfo}`;
     els.cloudSyncResult.classList.remove('hidden');
   }
   els.toggleAutoGen.checked = Boolean(state.settings.autoGenerateOnSave);
@@ -637,6 +843,8 @@ function openCardModal(card = null) {
     setFormLang(card.language || 'ja');
     setFormType(card.type || 'expression');
     els.btnDeleteCard.classList.remove('hidden');
+    els.btnModalExclude.classList.remove('hidden');
+    els.btnModalExclude.textContent = card.excluded ? '除外を解除' : '学習から除外';
   } else {
     els.modalTitle.textContent = '新しいカードを追加';
     els.fieldId.value = '';
@@ -651,7 +859,9 @@ function openCardModal(card = null) {
     setFormLang(defaultLang);
     setFormType(defaultType);
     els.btnDeleteCard.classList.add('hidden');
+    els.btnModalExclude.classList.add('hidden');
   }
+  els.btnAiAutofillLabel.textContent = `${state.settings.model || 'gpt-6-luna'} で解説・例文を自動生成`;
   els.cardModalBackdrop.classList.remove('hidden');
   setTimeout(() => els.fieldTerm.focus(), 80);
 }
@@ -668,7 +878,7 @@ async function runModalAiAutofill() {
     return;
   }
   if (!state.settings.apiKey) {
-    showToast('設定画面でOpenAI APIキーを入力してください');
+    showToast('設定画面で API キーを入力してください');
     closeCardModal();
     switchTab('settings');
     return;
@@ -682,8 +892,7 @@ async function runModalAiAutofill() {
       type: state.formType,
       existingExplanation: els.fieldExplanation.value.trim(),
       existingExample: els.fieldExample.value.trim(),
-      apiKey: state.settings.apiKey,
-      model: state.settings.model
+      settings: state.settings
     });
     if (res.reading !== undefined && !els.fieldReading.value.trim()) {
       els.fieldReading.value = res.reading || '';
@@ -734,8 +943,7 @@ async function handleSaveCardForm(e) {
         type: state.formType,
         existingExplanation: explanation,
         existingExample: example,
-        apiKey: state.settings.apiKey,
-        model: state.settings.model
+        settings: state.settings
       });
       if (!reading && generated.reading) reading = generated.reading;
       if (!explanation && generated.explanation) explanation = generated.explanation;
@@ -882,9 +1090,11 @@ async function triggerCloudSync({ silent = false } = {}) {
 
     const providerName = info.provider === 'google_drive' ? 'Google Drive' : 'GitHub';
     const timeStr = new Date(info.at).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' });
+    const exTxt = typeof info.extraExamplesCount === 'number' ? ` · 追加例文 ${info.extraExamplesCount}件` : '';
+    const exclTxt = typeof info.excludedCount === 'number' && info.excludedCount > 0 ? ` · 除外 ${info.excludedCount}件` : '';
     const diffStr = (info.addedItems || info.updatedItems)
-      ? `（新規${info.addedItems}・更新${info.updatedItems}）`
-      : '';
+      ? `（新規${info.addedItems}・更新${info.updatedItems}${exTxt}${exclTxt}）`
+      : (exTxt || exclTxt ? `（${(exTxt + exclTxt).replace(/^ · /, '')}）` : '');
     const msg = `${providerName} 同期完了 ${timeStr}${diffStr}`;
 
     els.btnHeaderSync?.classList.add('sync-ok');
@@ -1046,6 +1256,15 @@ function bindEvents() {
     toggleFavoriteCurrent();
   });
 
+  els.btnFrontExclude.addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleExcludeCard(getCurrentCard());
+  });
+  els.btnBackExclude.addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleExcludeCard(getCurrentCard());
+  });
+
   els.btnFrontSpeak.addEventListener('click', (e) => {
     e.stopPropagation();
     const c = getCurrentCard();
@@ -1070,7 +1289,24 @@ function bindEvents() {
 
   els.btnRegenExample.addEventListener('click', (e) => {
     e.stopPropagation();
-    regenerateExampleForCurrent();
+    addExtraExampleForCurrent();
+  });
+
+  // Extra examples click delegation (speak / delete)
+  els.backExtraExamples.addEventListener('click', (e) => {
+    const speakBtn = e.target.closest('[data-speak-extra]');
+    if (speakBtn) {
+      e.stopPropagation();
+      const c = getCurrentCard();
+      const ex = (c?.extraExamples || []).find((x) => x.id === speakBtn.dataset.speakExtra);
+      if (c && ex) speakText(ex.example, c.language);
+      return;
+    }
+    const delBtn = e.target.closest('[data-del-extra]');
+    if (delBtn) {
+      e.stopPropagation();
+      deleteExtraExampleForCurrent(delBtn.dataset.delExtra);
+    }
   });
 
   // Library Search & Filters
@@ -1119,10 +1355,21 @@ function bindEvents() {
   });
 
   els.libraryList.addEventListener('click', (e) => {
+    const restoreBtn = e.target.closest('[data-restore-id]');
+    if (restoreBtn) {
+      e.stopPropagation();
+      const card = state.cards.find((c) => c.id === restoreBtn.dataset.restoreId);
+      if (card) toggleExcludeCard(card);
+      return;
+    }
     const item = e.target.closest('.lib-item');
     if (!item) return;
     const card = state.cards.find((c) => c.id === item.dataset.cardId);
     if (!card) return;
+    if (card.excluded) {
+      openCardModal(card);
+      return;
+    }
     // Open directly in Study view focused on this card!
     const filtered = getFilteredLibraryCards();
     buildStudyDeck({ customList: filtered, preserveCardId: card.id });
@@ -1168,42 +1415,107 @@ function bindEvents() {
   els.btnAiAutofill.addEventListener('click', runModalAiAutofill);
   els.cardForm.addEventListener('submit', handleSaveCardForm);
   els.btnDeleteCard.addEventListener('click', handleDeleteCurrentModalCard);
+  els.btnModalExclude.addEventListener('click', async () => {
+    const id = els.fieldId.value;
+    const card = state.cards.find((c) => c.id === id);
+    if (!card) return;
+    closeCardModal();
+    await toggleExcludeCard(card);
+  });
   els.btnCloseModal.addEventListener('click', closeCardModal);
   els.cardModalBackdrop.addEventListener('click', (e) => {
     if (e.target === els.cardModalBackdrop) closeCardModal();
   });
 
-  // Settings
+  // Multi-Provider AI Settings
+  document.querySelectorAll('[data-ai-provider]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nextProv = btn.dataset.aiProvider;
+      updateAiProviderUI(nextProv);
+      const curModel = els.inputModel.value.trim();
+      if (nextProv === 'gemini' && (!curModel || curModel.startsWith('gpt'))) {
+        els.inputModel.value = 'gemini-2.5-flash';
+      } else if (nextProv === 'openai' && (!curModel || curModel.startsWith('gemini'))) {
+        els.inputModel.value = 'gpt-6-luna';
+      }
+    });
+  });
+
   els.btnToggleKeyVis.addEventListener('click', () => {
     const isPw = els.inputApiKey.type === 'password';
     els.inputApiKey.type = isPw ? 'text' : 'password';
     els.btnToggleKeyVis.textContent = isPw ? '隠す' : '表示';
   });
 
-  els.btnSaveApi.addEventListener('click', () => {
-    state.settings = saveSettings({
+  const collectAiSettings = () => {
+    const activeProvBtn = document.querySelector('[data-ai-provider].active');
+    const provider = activeProvBtn ? activeProvBtn.dataset.aiProvider : (state.settings.provider || 'openai');
+    const defaultModel = provider === 'gemini' ? 'gemini-2.5-flash' : 'gpt-6-luna';
+    return {
+      provider,
       apiKey: els.inputApiKey.value.trim(),
-      model: els.inputModel.value.trim() || 'gpt-6-luna'
-    });
+      model: els.inputModel.value.trim() || defaultModel,
+      customEndpoint: els.inputCustomEndpoint.value.trim()
+    };
+  };
+
+  els.btnSaveApi.addEventListener('click', () => {
+    state.settings = saveSettings(collectAiSettings());
     els.btnAiAutofillLabel.textContent = `${state.settings.model} で解説・例文を自動生成`;
     showToast('API設定を端末内に保存しました');
   });
 
   els.btnTestApi.addEventListener('click', async () => {
-    const apiKey = els.inputApiKey.value.trim();
-    const model = els.inputModel.value.trim() || 'gpt-6-luna';
+    const nextAi = collectAiSettings();
     els.apiTestResult.className = 'status-hint';
-    els.apiTestResult.textContent = `${model} への接続を確認中…`;
+    els.apiTestResult.textContent = `${nextAi.provider} (${nextAi.model}) への接続を確認中…`;
     els.apiTestResult.classList.remove('hidden');
     try {
-      await testApiConnection({ apiKey, model });
-      state.settings = saveSettings({ apiKey, model });
+      await testApiConnection(nextAi);
+      state.settings = saveSettings(nextAi);
       els.apiTestResult.className = 'status-hint ok';
-      els.apiTestResult.textContent = `接続成功（モデル: ${model}）`;
+      els.apiTestResult.textContent = `接続成功（${nextAi.provider} / ${nextAi.model}）`;
     } catch (err) {
       els.apiTestResult.className = 'status-hint err';
       els.apiTestResult.textContent = err.message || '接続に失敗しました';
     }
+  });
+
+  // SCHOLIUM Audio / OpenAI Neural TTS Settings
+  const collectTtsSettings = () => ({
+    useOpenAITts: els.toggleOpenAITts.checked,
+    openAITtsModel: els.selectTtsModel.value || 'gpt-4o-mini-tts',
+    openAITtsVoiceJa: els.selectTtsVoiceJa.value || 'coral',
+    openAITtsVoiceEn: els.selectTtsVoiceEn.value || 'sage',
+    openAITtsApiKey: els.inputTtsApiKey.value.trim(),
+    ttsRate: Number(els.rangeTtsRate.value) || 0.95
+  });
+
+  els.rangeTtsRate.addEventListener('input', () => {
+    els.ttsRateLabel.textContent = `${Number(els.rangeTtsRate.value).toFixed(2)}x`;
+  });
+
+  els.btnSaveTts.addEventListener('click', () => {
+    state.settings = saveSettings(collectTtsSettings());
+    showToast('音声エンジン設定を保存しました');
+  });
+
+  els.btnTestTtsJa.addEventListener('click', () => {
+    state.settings = saveSettings(collectTtsSettings());
+    speakText('気が置けない仲間と語り合い、胸のつかえがすっと下りた。', 'ja');
+  });
+
+  els.btnTestTtsEn.addEventListener('click', () => {
+    state.settings = saveSettings(collectTtsSettings());
+    speakText('Taruskin challenges teleological narratives of Western music history with trenchant precision.', 'en');
+  });
+
+  els.btnClearAudioCache.addEventListener('click', async () => {
+    if (!confirm('端末内の音声キャッシュをすべて削除しますか？')) return;
+    stopSpeaking();
+    await clearAudioCache();
+    await refreshAudioCacheStatsUI();
+    showToast('音声キャッシュを削除しました');
   });
 
   els.toggleAutoGen.addEventListener('change', () => {
@@ -1370,6 +1682,7 @@ function bindEvents() {
 
 // ================= Init =================
 async function init() {
+  initVoices();
   bindEvents();
 
   if ('serviceWorker' in navigator) {

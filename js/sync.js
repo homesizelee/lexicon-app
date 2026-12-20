@@ -1,14 +1,13 @@
 /**
- * LEXICON Conflict-Free 2-Way Sync Engine (Mac Desktop App <-> iPhone GitHub Pages PWA)
+ * LEXICON Conflict-Free 2-Way Sync Engine v3 (SCHOLIUM Dec-2026 Architecture)
+ * Mac Desktop App (LEXICON.app) <-> iPhone GitHub Pages PWA
  *
- * Composite architecture:
- * 1. GitHub Pages hosts the canonical 2,000-card seed corpus (`data/seed_cards.json`),
- *    auto-pulled on startup by both iPhone PWA and Mac Desktop App without overwriting progress.
- * 2. Google Drive (via Google Apps Script Web App, CORS-safe text/plain POST) privately syncs
- *    personal state across devices: SRS mastery/review dates, favorites, newly added cards,
- *    edited explanations/AI-regenerated examples, deletion tombstones, and daily stats.
- * 3. GitHub Repo Sync (optional alternative) syncs the same compact `data/lexicon_sync_state.json`
- *    with automatic 404 init and 409 SHA-conflict retry.
+ * Syncs cleanly without data loss:
+ * 1. SRS mastery / review intervals / favorites (latest `lastReviewedAt` / `updatedAt` wins)
+ * 2. Multiple AI-generated examples (`extraExamples[]`) merged union-style with tombstone deletes
+ * 3. Excluded/archived card states (`excluded` / `excludedAt`) propagated cleanly across devices
+ * 4. User-created custom cards + edited seed cards + deletion tombstones + daily stats
+ * 5. Supports Google Drive Private Sync (Google Apps Script) AND GitHub Repo Sync (404 init + 409 retry)
  */
 
 const TOMBSTONES_KEY = 'lexicon_tombstones_v1';
@@ -66,13 +65,64 @@ function isSeedCard(card) {
   return String(card.id || '').startsWith('seed_');
 }
 
-/**
- * Build compact sync snapshot containing:
- * - cardProgress: SRS + favorite + user-modified content for seed cards
- * - userCards: all custom cards created on any device
- * - tombstones: deleted card IDs + timestamps
- * - stats: streak & review counts
- */
+function mergeExtraExamples(localList, remoteList, tombstones, baseExample = '') {
+  const byKey = new Map();
+  const normBase = (baseExample || '').trim().toLowerCase();
+  const addList = (arr) => {
+    for (const ex of arr || []) {
+      if (!ex || !(ex.example || '').trim()) continue;
+      const id = ex.id || `ex_${ex.createdAt || 0}_${(ex.example || '').slice(0, 20)}`;
+      const delAt = tombstones?.[id] || 0;
+      const cAt = ex.createdAt || 0;
+      if (delAt > cAt) continue;
+      const normText = ex.example.trim().toLowerCase();
+      if (normBase && normText === normBase) continue;
+      if (!byKey.has(normText)) {
+        byKey.set(normText, {
+          id,
+          example: ex.example.trim(),
+          createdAt: cAt || Date.now()
+        });
+      }
+    }
+  };
+  addList(localList);
+  addList(remoteList);
+  return Array.from(byKey.values()).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+}
+
+function mergeExcludedFields(a, b) {
+  const aAt = a.excludedAt || 0;
+  const bAt = b.excludedAt || 0;
+  if (bAt > aAt) {
+    return { excluded: Boolean(b.excluded), excludedAt: bAt };
+  }
+  if (aAt > bAt) {
+    return { excluded: Boolean(a.excluded), excludedAt: aAt };
+  }
+  return { excluded: Boolean(a.excluded || b.excluded), excludedAt: Math.max(aAt, bAt) };
+}
+
+function mergeSrsFields(a, b) {
+  const aTime = a.lastReviewedAt || 0;
+  const bTime = b.lastReviewedAt || 0;
+  const winner = bTime > aTime ? b : aTime > bTime ? a : (b.reps || 0) > (a.reps || 0) ? b : a;
+  const newerMeta = (b.updatedAt || 0) > (a.updatedAt || 0) ? b : a;
+  const excl = mergeExcludedFields(a, b);
+  return {
+    mastery: winner.mastery || 0,
+    intervalDays: winner.intervalDays || 0,
+    easeFactor: winner.easeFactor || 2.5,
+    reps: winner.reps || 0,
+    nextReviewAt: winner.nextReviewAt || 0,
+    lastReviewedAt: winner.lastReviewedAt || 0,
+    favorite: newerMeta.favorite !== undefined ? Boolean(newerMeta.favorite) : Boolean(a.favorite || b.favorite),
+    excluded: excl.excluded,
+    excludedAt: excl.excludedAt,
+    updatedAt: Math.max(a.updatedAt || 0, b.updatedAt || 0, aTime, bTime, excl.excludedAt)
+  };
+}
+
 export function buildLocalSyncSnapshot({ cards, stats }) {
   const cardProgress = {};
   const userCards = [];
@@ -84,8 +134,11 @@ export function buildLocalSyncSnapshot({ cards, stats }) {
       (c.reps || 0) > 0 ||
       (c.mastery || 0) > 0 ||
       c.favorite ||
+      c.excluded ||
+      (c.excludedAt || 0) > 0 ||
       (c.lastReviewedAt || 0) > 0 ||
-      (c.userEditedAt || 0) > 0
+      (c.userEditedAt || 0) > 0 ||
+      (Array.isArray(c.extraExamples) && c.extraExamples.length > 0)
     ) {
       const entry = {
         mastery: c.mastery || 0,
@@ -95,7 +148,10 @@ export function buildLocalSyncSnapshot({ cards, stats }) {
         nextReviewAt: c.nextReviewAt || 0,
         lastReviewedAt: c.lastReviewedAt || 0,
         favorite: Boolean(c.favorite),
-        updatedAt: c.updatedAt || c.lastReviewedAt || 0
+        excluded: Boolean(c.excluded),
+        excludedAt: c.excludedAt || 0,
+        extraExamples: Array.isArray(c.extraExamples) ? c.extraExamples : [],
+        updatedAt: c.updatedAt || c.lastReviewedAt || Date.now()
       };
       if (c.userEditedAt) {
         entry.userEditedAt = c.userEditedAt;
@@ -112,7 +168,7 @@ export function buildLocalSyncSnapshot({ cards, stats }) {
   }
 
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     updatedAt: Date.now(),
     cardProgress,
     userCards,
@@ -121,26 +177,6 @@ export function buildLocalSyncSnapshot({ cards, stats }) {
   };
 }
 
-function mergeSrsFields(a, b) {
-  const aTime = a.lastReviewedAt || 0;
-  const bTime = b.lastReviewedAt || 0;
-  const winner = bTime > aTime ? b : aTime > bTime ? a : (b.reps || 0) > (a.reps || 0) ? b : a;
-  const newerMeta = (b.updatedAt || 0) > (a.updatedAt || 0) ? b : a;
-  return {
-    mastery: winner.mastery || 0,
-    intervalDays: winner.intervalDays || 0,
-    easeFactor: winner.easeFactor || 2.5,
-    reps: winner.reps || 0,
-    nextReviewAt: winner.nextReviewAt || 0,
-    lastReviewedAt: winner.lastReviewedAt || 0,
-    favorite: newerMeta.favorite !== undefined ? Boolean(newerMeta.favorite) : Boolean(a.favorite || b.favorite),
-    updatedAt: Math.max(a.updatedAt || 0, b.updatedAt || 0, aTime, bTime)
-  };
-}
-
-/**
- * Conflict-free merge of remote sync snapshot into local state
- */
 export function mergeSyncIntoLocalState(localState, remoteSnap) {
   const r = remoteSnap || {};
   const mergedTombstones = { ...loadTombstones() };
@@ -152,7 +188,7 @@ export function mergeSyncIntoLocalState(localState, remoteSnap) {
   let addedItems = 0;
   let updatedItems = 0;
 
-  // 1. Merge seed cards (skipping any deleted via tombstone)
+  // 1. Merge seed cards
   const localSeed = (localState.cards || []).filter((c) => isSeedCard(c));
   const mergedSeed = [];
   for (const c of localSeed) {
@@ -171,13 +207,25 @@ export function mergeSyncIntoLocalState(localState, remoteSnap) {
     const lEdit = c.userEditedAt || 0;
     const useRemoteEdit = rEdit > lEdit;
 
-    if ((rp.lastReviewedAt || 0) > (c.lastReviewedAt || 0) || useRemoteEdit) {
+    const baseEx = useRemoteEdit && rp.example ? rp.example : c.example;
+    const mergedExtras = mergeExtraExamples(c.extraExamples, rp.extraExamples, mergedTombstones, baseEx);
+    const extrasChanged =
+      mergedExtras.length !== (c.extraExamples || []).length ||
+      mergedExtras.some((ex, i) => ex.id !== (c.extraExamples || [])[i]?.id);
+
+    if (
+      (rp.lastReviewedAt || 0) > (c.lastReviewedAt || 0) ||
+      useRemoteEdit ||
+      extrasChanged ||
+      srs.excluded !== Boolean(c.excluded)
+    ) {
       updatedItems += 1;
     }
 
     mergedSeed.push({
       ...c,
       ...srs,
+      extraExamples: mergedExtras,
       ...(useRemoteEdit
         ? {
             userEditedAt: rEdit,
@@ -209,12 +257,16 @@ export function mergeSyncIntoLocalState(localState, remoteSnap) {
 
     const existing = userMap.get(rc.id);
     if (!existing) {
-      userMap.set(rc.id, { ...rc });
+      userMap.set(rc.id, {
+        ...rc,
+        extraExamples: mergeExtraExamples([], rc.extraExamples, mergedTombstones, rc.example)
+      });
       addedItems += 1;
     } else {
       const lMod = Math.max(existing.updatedAt || 0, existing.createdAt || 0);
       const base = rMod > lMod ? { ...existing, ...rc } : { ...rc, ...existing };
       Object.assign(base, mergeSrsFields(existing, rc));
+      base.extraExamples = mergeExtraExamples(existing.extraExamples, rc.extraExamples, mergedTombstones, base.example);
       base.updatedAt = Math.max(lMod, rMod);
       userMap.set(rc.id, base);
       if (rMod > lMod || (rc.lastReviewedAt || 0) > (existing.lastReviewedAt || 0)) {
@@ -251,6 +303,30 @@ export function mergeSyncIntoLocalState(localState, remoteSnap) {
   };
 }
 
+function countSnapshotExtras(snap) {
+  if (!snap) return 0;
+  let total = 0;
+  for (const cp of Object.values(snap.cardProgress || {})) {
+    if (Array.isArray(cp?.extraExamples)) total += cp.extraExamples.length;
+  }
+  for (const uc of snap.userCards || []) {
+    if (Array.isArray(uc?.extraExamples)) total += uc.extraExamples.length;
+  }
+  return total;
+}
+
+function countSnapshotExcluded(snap) {
+  if (!snap) return 0;
+  let total = 0;
+  for (const cp of Object.values(snap.cardProgress || {})) {
+    if (cp?.excluded) total += 1;
+  }
+  for (const uc of snap.userCards || []) {
+    if (uc?.excluded) total += 1;
+  }
+  return total;
+}
+
 /* ================= Backend 1: Google Drive (Apps Script Web App) ================= */
 async function callGoogleDriveBridge(url, bodyObj) {
   const cleanUrl = (url || '').trim();
@@ -284,18 +360,23 @@ async function syncViaGoogleDrive(localState, settings) {
   const secret = (settings.gasSyncSecret || '').trim();
   if (!url) throw new Error('Google Drive 同期URLが未設定です。');
 
-  // 1. Pull remote snapshot
   const pulled = await callGoogleDriveBridge(url, { action: 'pull', secret });
   const remoteSnap = pulled.data || null;
+  const remoteExtraExamplesCount = countSnapshotExtras(remoteSnap);
 
-  // 2. Conflict-free merge
   const { nextState, summary } = mergeSyncIntoLocalState(localState, remoteSnap);
 
-  // 3. Push merged snapshot back to Google Drive
   const mergedSnap = buildLocalSyncSnapshot(nextState);
   await callGoogleDriveBridge(url, { action: 'push', secret, data: mergedSnap });
 
-  const info = { provider: 'google_drive', at: Date.now(), ...summary };
+  const info = {
+    provider: 'google_drive',
+    at: Date.now(),
+    ...summary,
+    remoteExtraExamplesCount,
+    extraExamplesCount: countSnapshotExtras(mergedSnap),
+    excludedCount: countSnapshotExcluded(mergedSnap)
+  };
   setLastSyncInfo(info);
   return { nextState, info };
 }
@@ -371,7 +452,14 @@ async function syncViaGitHub(localState, settings, attempt = 1) {
     throw new Error(`GitHub保存エラー: ${msg}`);
   }
 
-  const info = { provider: 'github', at: Date.now(), ...summary };
+  const info = {
+    provider: 'github',
+    at: Date.now(),
+    ...summary,
+    remoteExtraExamplesCount: countSnapshotExtras(remoteSnap),
+    extraExamplesCount: countSnapshotExtras(mergedSnap),
+    excludedCount: countSnapshotExcluded(mergedSnap)
+  };
   setLastSyncInfo(info);
   return { nextState, info };
 }

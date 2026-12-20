@@ -1,10 +1,11 @@
-const CACHE_NAME = 'lexicon-pwa-v3';
+const CACHE_NAME = 'lexicon-pwa-v4';
 const ASSETS = [
   './',
   './index.html',
   './styles.css',
   './manifest.json',
   './js/storage.js',
+  './js/audio.js',
   './js/sync.js',
   './js/ai.js',
   './js/app.js',
@@ -40,8 +41,6 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Network-First so newly pushed code & seed_cards.json are immediately reflected online,
-  // while still falling back seamlessly to cache when offline.
   event.respondWith(
     fetch(event.request)
       .then((res) => {

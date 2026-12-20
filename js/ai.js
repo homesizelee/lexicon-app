@@ -1,80 +1,134 @@
-const OPENAI_ENDPOINT = 'https://api.openai.com/v1/chat/completions';
+/**
+ * LEXICON Multi-Provider AI Pipeline (SCHOLIUM API Architecture)
+ * - Supports OpenAI (`gpt-6-luna` default), Google Gemini (`gemini-2.5-flash` / `gemini-2.5-pro`),
+ *   and Custom OpenAI-compatible Endpoints.
+ * - Automatic HTTP 400 retry fallback for `response_format`, `temperature`, and `system` -> `developer`.
+ * - Supports card field auto-fill AND multi-example generation (`generateExtraExample`)
+ *   that appends fresh, non-repeating examples while keeping existing examples intact.
+ */
 
-async function callOpenAI({ apiKey, model = 'gpt-6-luna', systemPrompt, userPrompt, jsonMode = true }) {
-  const key = (apiKey || '').trim();
+function parseJsonResponse(content) {
+  if (typeof content === 'object' && content !== null) return content;
+  const raw = String(content || '').trim();
+  try {
+    return JSON.parse(raw);
+  } catch {
+    const stripped = raw.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '').trim();
+    try {
+      return JSON.parse(stripped);
+    } catch {
+      const match = stripped.match(/\{[\s\S]*\}/);
+      if (match) return JSON.parse(match[0]);
+      throw new Error('AIから返されたJSONを解析できませんでした。モデル設定を確認してください。');
+    }
+  }
+}
+
+async function callLLM({ settings, systemPrompt, userPrompt, jsonMode = true }) {
+  const key = (settings?.apiKey || '').trim();
   if (!key) {
-    throw new Error('設定画面からOpenAI APIキーを入力してください。');
+    throw new Error('設定画面で API キーを入力してください。');
   }
 
+  const provider = settings?.provider || 'openai';
+
+  if (provider === 'gemini') {
+    const model = (settings.model || 'gemini-2.5-flash').trim();
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`;
+    const body = {
+      system_instruction: { parts: [{ text: systemPrompt }] },
+      contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+      ...(jsonMode ? { generationConfig: { responseMimeType: 'application/json' } } : {})
+    };
+
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`;
+      try {
+        const errData = await res.json();
+        if (errData?.error?.message) msg = errData.error.message;
+      } catch {}
+      throw new Error(`Gemini APIエラー: ${msg}`);
+    }
+
+    const data = await res.json();
+    const text = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('').trim();
+    if (!text) throw new Error('Gemini APIから有効な応答が得られませんでした。');
+    return jsonMode ? parseJsonResponse(text) : text;
+  }
+
+  // OpenAI or Custom OpenAI-compatible Endpoint
+  const endpoint =
+    provider === 'custom' && settings.customEndpoint
+      ? settings.customEndpoint.trim()
+      : 'https://api.openai.com/v1/chat/completions';
+  const model = (settings.model || 'gpt-6-luna').trim();
+
   const body = {
-    model: (model || 'gpt-6-luna').trim(),
+    model,
     messages: [
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userPrompt }
     ]
   };
-
   if (jsonMode) {
     body.response_format = { type: 'json_object' };
   }
 
-  let res = await fetch(OPENAI_ENDPOINT, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${key}`
-    },
-    body: JSON.stringify(body)
-  });
+  const headers = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${key}`
+  };
 
-  // Fallback: if response_format is rejected by a model, retry without it
-  if (!res.ok && jsonMode && res.status === 400) {
-    const cloneErr = await res.clone().text().catch(() => '');
-    if (cloneErr.includes('response_format')) {
+  let res = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(body) });
+  if (!res.ok && res.status === 400) {
+    const errText = await res.clone().text().catch(() => '');
+    let retried = false;
+    if (jsonMode && errText.includes('response_format')) {
       delete body.response_format;
-      res = await fetch(OPENAI_ENDPOINT, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${key}`
-        },
-        body: JSON.stringify(body)
-      });
+      retried = true;
+    }
+    if (errText.includes('temperature') && 'temperature' in body) {
+      delete body.temperature;
+      retried = true;
+    }
+    if (errText.includes('system') && body.messages?.[0]?.role === 'system') {
+      body.messages[0].role = 'developer';
+      retried = true;
+    }
+    if (retried) {
+      res = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(body) });
     }
   }
 
   if (!res.ok) {
-    let errDetail = `HTTP ${res.status}`;
+    let msg = `HTTP ${res.status}`;
     try {
-      const data = await res.json();
-      if (data?.error?.message) errDetail = data.error.message;
-    } catch {
-      // ignore parse failure
-    }
-    throw new Error(`OpenAI APIエラー: ${errDetail}`);
+      const errData = await res.json();
+      if (errData?.error?.message) msg = errData.error.message;
+    } catch {}
+    throw new Error(`APIエラー: ${msg}`);
   }
 
   const data = await res.json();
   const content = data?.choices?.[0]?.message?.content?.trim();
-  if (!content) {
-    throw new Error('AIから有効な応答が得られませんでした。');
-  }
+  if (!content) throw new Error('APIから有効な応答が得られませんでした。');
+  return jsonMode ? parseJsonResponse(content) : content;
+}
 
-  if (jsonMode) {
-    try {
-      return JSON.parse(content);
-    } catch {
-      const stripped = content.replace(/^```json\s*/i, '').replace(/```\s*$/, '').trim();
-      try {
-        return JSON.parse(stripped);
-      } catch {
-        const match = stripped.match(/\{[\s\S]*\}/);
-        if (match) return JSON.parse(match[0]);
-        throw new Error('AIのJSON応答を解析できませんでした。');
-      }
-    }
-  }
-  return content;
+export async function testApiConnection(settings) {
+  const res = await callLLM({
+    settings,
+    systemPrompt: 'Return strictly JSON {"ok": true, "message": "connected"}.',
+    userPrompt: 'ping',
+    jsonMode: true
+  });
+  return Boolean(res?.ok);
 }
 
 export async function generateCardFields({
@@ -83,8 +137,7 @@ export async function generateCardFields({
   type,
   existingExplanation = '',
   existingExample = '',
-  apiKey,
-  model = 'gpt-6-luna'
+  settings
 }) {
   const isJa = language === 'ja';
   const systemPrompt = isJa
@@ -98,7 +151,7 @@ export async function generateCardFields({
   "explanation": "簡潔で正確な日本語の解説（1〜2文、英語や中国語は混ぜない）",
   "example": "その語句を使った自然で生き生きとした日本語の例文（1文）"
 }`
-    : `You are an expert English lexicographer and academic writing coach.
+    : `You are an expert English lexicographer and humanities/musicology writing coach.
 Provide a clear, idiomatic English-only explanation and a natural, vivid English example sentence for the learner's entry. Return strictly valid JSON.
 Output JSON schema:
 {
@@ -119,38 +172,26 @@ Suggested type: ${type || 'auto'}
 Existing explanation (if any): ${existingExplanation || 'none'}
 Existing example (if any): ${existingExample || 'none'}`;
 
-  return await callOpenAI({ apiKey, model, systemPrompt, userPrompt, jsonMode: true });
+  return await callLLM({ settings, systemPrompt, userPrompt, jsonMode: true });
 }
 
-export async function generateFreshExample({
-  term,
-  language,
-  explanation = '',
-  previousExample = '',
-  apiKey,
-  model = 'gpt-6-luna'
-}) {
-  const isJa = language === 'ja';
+/**
+ * Generates an additional non-repeating example sentence (preserving base + all extraExamples[])
+ */
+export async function generateExtraExample({ settings, card }) {
+  const isJa = card.language === 'ja';
+  const prevList = [card.example, ...(card.extraExamples || []).map((e) => e.example)].filter(Boolean);
+  const prevText = prevList.length ? prevList.map((s, i) => `${i + 1}. ${s}`).join('\n') : 'none';
+
   const systemPrompt = isJa
-    ? `あなたは日本語表現の専門家です。指定された日本語の単語・表現を使った、自然で記憶に残りやすい新しい例文を1文だけJSON形式 {"example": "..."} で返してください。既存の例文とは異なる場面設定にしてください。`
-    : `You are an expert English stylist. Return strictly valid JSON {"example": "..."} containing one fresh, natural, vivid English sentence using the given word or expression in a different context from the previous example.`;
+    ? `あなたは日本語表現の専門家です。指定された日本語の単語・表現を使った、自然で記憶に残りやすい新しい例文を1文だけJSON形式 {"example": "..."} で返してください。既存の例文とはまったく異なる場面設定・文脈にしてください。英語や中国語は混ぜないでください。`
+    : `You are an expert English humanities & musicology stylist (in the register of Richard Taruskin and top scholarly criticism). Return strictly valid JSON {"example": "..."} containing one fresh, vivid, idiomatic English sentence using the given word or expression in a distinctly different context from all existing examples. NO Japanese.`;
 
   const userPrompt = isJa
-    ? `語句: ${term}\n意味: ${explanation || '文脈に合わせて自然に'}\nこれまでの例文（別の場面にする）: ${previousExample || 'なし'}`
-    : `Entry: ${term}\nMeaning: ${explanation || 'use naturally in context'}\nPrevious example (use a fresh context): ${previousExample || 'none'}`;
+    ? `語句: ${card.term}${card.reading ? `（${card.reading}）` : ''}\n意味: ${card.explanation || '文脈に合わせて自然に'}\n既存の例文（これらと重複しない新しい場面にすること）:\n${prevText}`
+    : `Entry: ${card.term}${card.reading ? ` (${card.reading})` : ''}\nMeaning: ${card.explanation || 'use naturally in context'}\nExisting examples to avoid repeating (write a distinctly new context/sentence):\n${prevText}`;
 
-  const res = await callOpenAI({ apiKey, model, systemPrompt, userPrompt, jsonMode: true });
+  const res = await callLLM({ settings, systemPrompt, userPrompt, jsonMode: true });
   if (!res?.example) throw new Error('例文の生成に失敗しました。');
-  return res.example.trim();
-}
-
-export async function testApiConnection({ apiKey, model = 'gpt-6-luna' }) {
-  const res = await callOpenAI({
-    apiKey,
-    model,
-    systemPrompt: 'Reply with JSON {"ok": true}.',
-    userPrompt: 'ping',
-    jsonMode: true
-  });
-  return Boolean(res?.ok);
+  return String(res.example).trim();
 }

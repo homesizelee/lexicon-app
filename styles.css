@@ -181,6 +181,73 @@ button {
   to { transform: rotate(360deg); }
 }
 
+/* v3.0: Extra Examples, Exclude feature & Audio controls */
+.extra-examples-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.extra-example-card {
+  background: rgba(155, 184, 217, 0.055);
+  border: 1px solid rgba(155, 184, 217, 0.16);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.mini-icon-btn.excluded-active {
+  color: var(--coral);
+}
+
+.lib-item-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.restore-btn {
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--sage-bg);
+  border: 1px solid rgba(128, 190, 153, 0.35);
+  color: var(--sage);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.settings-select {
+  width: 100%;
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  font-size: 13.5px;
+  color: var(--text-primary);
+  outline: none;
+}
+
+.settings-range {
+  width: 100%;
+  accent-color: #9bb8d9;
+}
+
+.cache-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 2px;
+}
+
+.badge-muted {
+  color: var(--coral);
+  background: var(--coral-bg);
+}
+
 /* ================= Header ================= */
 .app-header {
   padding: calc(var(--safe-top) + 10px) 18px 10px;

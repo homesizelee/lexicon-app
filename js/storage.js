@@ -6,11 +6,21 @@ const SEED_VERSION_KEY = 'lexicon_seed_version';
 const CURRENT_SEED_VERSION = '2026-12-04-v1';
 
 const DEFAULT_SETTINGS = {
+  provider: 'openai',
   apiKey: '',
   model: 'gpt-6-luna',
+  customEndpoint: '',
   autoGenerateOnSave: true,
   showReadingOnFront: false,
   autoSpeak: false,
+  useOpenAITts: true,
+  openAITtsApiKey: '',
+  openAITtsModel: 'gpt-4o-mini-tts',
+  openAITtsVoiceJa: 'coral',
+  openAITtsVoiceEn: 'sage',
+  ttsRate: 0.95,
+  ttsVoiceJa: '',
+  ttsVoiceEn: '',
   syncProvider: 'google_drive',
   gasSyncUrl: '',
   gasSyncSecret: '',
@@ -54,6 +64,15 @@ export function normalizeCard(raw, idx = 0) {
     explanation: (raw.explanation || '').trim(),
     example: (raw.example || '').trim(),
     exampleSource: raw.exampleSource === 'original' ? 'original' : 'generated',
+    extraExamples: Array.isArray(raw.extraExamples)
+      ? raw.extraExamples
+          .filter((ex) => ex && (ex.example || '').trim())
+          .map((ex, i) => ({
+            id: ex.id || `ex_${now}_${i}_${Math.random().toString(36).slice(2, 6)}`,
+            example: String(ex.example).trim(),
+            createdAt: typeof ex.createdAt === 'number' ? ex.createdAt : now
+          }))
+      : [],
     note: (raw.note || '').trim(),
     mastery: typeof raw.mastery === 'number' ? raw.mastery : 0,
     intervalDays: typeof raw.intervalDays === 'number' ? raw.intervalDays : 0,
@@ -62,6 +81,8 @@ export function normalizeCard(raw, idx = 0) {
     nextReviewAt: typeof raw.nextReviewAt === 'number' ? raw.nextReviewAt : 0,
     lastReviewedAt: typeof raw.lastReviewedAt === 'number' ? raw.lastReviewedAt : 0,
     favorite: Boolean(raw.favorite),
+    excluded: Boolean(raw.excluded),
+    excludedAt: typeof raw.excludedAt === 'number' ? raw.excludedAt : 0,
     createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : now - idx,
     updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : (typeof raw.createdAt === 'number' ? raw.createdAt : 0),
     userEditedAt: typeof raw.userEditedAt === 'number' ? raw.userEditedAt : 0

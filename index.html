@@ -112,6 +112,13 @@
                         <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
                       </svg>
                     </button>
+                    <button id="btnFrontExclude" class="mini-icon-btn" type="button" title="学習対象から除外（すでに使いこなしている語）" aria-label="学習対象から除外">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"></path>
+                        <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"></path>
+                        <line x1="1" y1="1" x2="23" y2="23"></line>
+                      </svg>
+                    </button>
                   </div>
                 </div>
 
@@ -154,6 +161,13 @@
                         <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
                       </svg>
                     </button>
+                    <button id="btnBackExclude" class="mini-icon-btn" type="button" title="学習対象から除外" aria-label="学習対象から除外">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"></path>
+                        <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"></path>
+                        <line x1="1" y1="1" x2="23" y2="23"></line>
+                      </svg>
+                    </button>
                   </div>
                 </div>
 
@@ -176,13 +190,15 @@
                             <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
                           </svg>
                         </button>
-                        <button id="btnRegenExample" class="tiny-btn tiny-btn-text" type="button" title="GPT-6 Lunaで別の例文を生成">
-                          <span class="sparkle">✦</span> 別の例文
+                        <button id="btnRegenExample" class="tiny-btn tiny-btn-text" type="button" title="元の例文を残したままAIで別例文を追加">
+                          <span class="sparkle">✦</span> 別例文を追加
                         </button>
                       </div>
                     </div>
                     <p id="backExample" class="example-text"></p>
                   </div>
+
+                  <div id="backExtraExamples" class="extra-examples-list hidden"></div>
 
                   <div id="backNoteBlock" class="note-block hidden">
                     <span class="note-label">メモ・出典</span>
@@ -252,6 +268,7 @@
             <button class="chip" data-lib-status="fav" type="button">★ お気に入り</button>
             <button class="chip" data-lib-status="unmastered" type="button">未習得</button>
             <button class="chip" data-lib-status="mastered" type="button">習得済</button>
+            <button id="chipLibExcluded" class="chip" data-lib-status="excluded" type="button">除外済 (0)</button>
           </div>
 
           <div class="library-meta-bar">
@@ -288,28 +305,86 @@
             <div id="breakdownRows" class="breakdown-rows"></div>
           </div>
 
-          <!-- OpenAI API Settings -->
+          <!-- Multi-Provider AI Settings (SCHOLIUM spec) -->
           <div class="settings-card">
-            <div class="settings-card-title">AI自動生成（OpenAI API）</div>
+            <div class="settings-card-title">AI自動生成 API（OpenAI / Gemini / カスタム）</div>
             <p class="settings-desc">
-              新規カード追加時の解説・例文の自動補完や、「別の例文」生成に使用します。キーはこの端末内（ブラウザストレージ）のみに保存されます。
+              新規カード追加時の解説・例文補完および「✦ 別例文を追加」機能に使用します。APIキーはこの端末内のみに保存されます。
             </p>
             <div class="field-group">
-              <label for="inputApiKey">OpenAI API Key</label>
+              <label>プロバイダー</label>
+              <div class="segmented" id="aiProviderSeg">
+                <button type="button" class="seg-btn active" data-ai-provider="openai">OpenAI</button>
+                <button type="button" class="seg-btn" data-ai-provider="gemini">Gemini</button>
+                <button type="button" class="seg-btn" data-ai-provider="custom">カスタム</button>
+              </div>
+            </div>
+            <div id="customEndpointGroup" class="field-group hidden">
+              <label for="inputCustomEndpoint">カスタムエンドポイント URL</label>
+              <input id="inputCustomEndpoint" type="text" placeholder="https://.../v1/chat/completions" autocomplete="off" spellcheck="false" />
+            </div>
+            <div class="field-group">
+              <label for="inputApiKey">API Key</label>
               <div class="secret-input-row">
-                <input id="inputApiKey" type="password" placeholder="sk-proj-..." autocomplete="off" spellcheck="false" />
+                <input id="inputApiKey" type="password" placeholder="sk-proj-... / AIza..." autocomplete="off" spellcheck="false" />
                 <button id="btnToggleKeyVis" class="secondary-btn compact-btn" type="button">表示</button>
               </div>
             </div>
             <div class="field-group">
               <label for="inputModel">使用モデル</label>
-              <input id="inputModel" type="text" value="gpt-6-luna" placeholder="gpt-6-luna" autocomplete="off" spellcheck="false" />
+              <input id="inputModel" type="text" value="gpt-6-luna" placeholder="gpt-6-luna / gemini-2.5-flash" autocomplete="off" spellcheck="false" />
             </div>
             <div class="btn-row">
               <button id="btnSaveApi" class="primary-btn" type="button">API設定を保存</button>
               <button id="btnTestApi" class="secondary-btn" type="button">接続テスト</button>
             </div>
             <div id="apiTestResult" class="status-hint hidden"></div>
+          </div>
+
+          <!-- SCHOLIUM Audio / OpenAI Neural TTS Engine -->
+          <div class="settings-card">
+            <div class="settings-card-title">音声エンジン（OpenAI Neural TTS ＋ 端末永続キャッシュ）</div>
+            <p class="settings-desc">
+              <code>gpt-4o-mini-tts</code> による自然な日英発音に対応。1度再生した音声は端末の IndexedDB にキャッシュされ、2回目以降はオフライン＆無料（$0）で即再生されます。
+            </p>
+            <label class="toggle-row">
+              <div>
+                <div class="toggle-title">OpenAI Neural TTS を優先使用</div>
+                <div class="toggle-sub">OFFまたはAPIキー未設定時はブラウザ標準音声にフォールバックします</div>
+              </div>
+              <input id="toggleOpenAITts" type="checkbox" class="ios-switch" />
+            </label>
+            <div class="field-group">
+              <label for="selectTtsModel">音声モデル</label>
+              <select id="selectTtsModel" class="settings-select"></select>
+            </div>
+            <div class="form-row-2">
+              <div class="field-group">
+                <label for="selectTtsVoiceJa">日本語ボイス</label>
+                <select id="selectTtsVoiceJa" class="settings-select"></select>
+              </div>
+              <div class="field-group">
+                <label for="selectTtsVoiceEn">英語ボイス</label>
+                <select id="selectTtsVoiceEn" class="settings-select"></select>
+              </div>
+            </div>
+            <div class="field-group">
+              <label for="inputTtsApiKey">音声専用 OpenAI APIキー（任意・空欄なら上のAPIキーを共用）</label>
+              <input id="inputTtsApiKey" type="password" placeholder="Gemini使用時にOpenAI音声も使いたい場合のみ入力" autocomplete="off" spellcheck="false" />
+            </div>
+            <div class="field-group">
+              <label for="rangeTtsRate">再生速度：<strong id="ttsRateLabel">0.95x</strong></label>
+              <input id="rangeTtsRate" type="range" min="0.6" max="1.4" step="0.05" value="0.95" class="settings-range" />
+            </div>
+            <div class="btn-row">
+              <button id="btnSaveTts" class="primary-btn" type="button">音声設定を保存</button>
+              <button id="btnTestTtsJa" class="secondary-btn" type="button">試聴(日)</button>
+              <button id="btnTestTtsEn" class="secondary-btn" type="button">試聴(英)</button>
+            </div>
+            <div class="cache-meta-row">
+              <span id="audioCacheStats" class="library-count">音声キャッシュ: 確認中…</span>
+              <button id="btnClearAudioCache" class="tiny-btn tiny-btn-text" type="button">キャッシュ削除</button>
+            </div>
           </div>
 
           <!-- Cloud Auto Sync (Mac Desktop <-> iPhone PWA) -->
@@ -523,6 +598,7 @@
 
         <div class="sheet-footer">
           <button id="btnDeleteCard" class="danger-outline-btn hidden" type="button">削除</button>
+          <button id="btnModalExclude" class="secondary-btn hidden" type="button">学習から除外</button>
           <button id="btnSaveCard" class="primary-btn flex-1" type="submit">保存する</button>
         </div>
       </form>
