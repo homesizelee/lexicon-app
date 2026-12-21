@@ -1,4 +1,4 @@
-const CACHE_NAME = 'lexicon-pwa-v4';
+const CACHE_NAME = 'lexicon-pwa-v5';
 const ASSETS = [
   './',
   './index.html',

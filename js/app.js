@@ -38,28 +38,56 @@ import {
   clearAudioCache
 } from './audio.js';
 
+// ================= Persistent UI Preferences (separate from settings so API/Sync never reset) =================
+const UI_PREFS_KEY = 'lexicon_ui_prefs_v1';
+
+function loadUiPrefs() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(UI_PREFS_KEY) || '{}');
+    return {
+      lastLang: raw.lastLang === 'en' ? 'en' : 'ja',
+      studyType: ['all', 'word', 'expression', 'passage'].includes(raw.studyType) ? raw.studyType : 'all',
+      studyQueue: ['smart', 'unmastered', 'favorites', 'all'].includes(raw.studyQueue) ? raw.studyQueue : 'smart'
+    };
+  } catch {
+    return { lastLang: 'ja', studyType: 'all', studyQueue: 'smart' };
+  }
+}
+
+function saveUiPrefs(partial) {
+  const next = { ...loadUiPrefs(), ...partial };
+  try {
+    localStorage.setItem(UI_PREFS_KEY, JSON.stringify(next));
+  } catch {}
+  return next;
+}
+
+const initialUiPrefs = loadUiPrefs();
+
 // ================= State =================
 const state = {
   cards: [],
   deck: [],
   currentIndex: 0,
+  history: [],
+  visitedIds: new Set(),
   isFlipped: false,
   activeTab: 'study',
   studyFilter: {
-    lang: 'all',
-    type: 'all',
-    queue: 'smart'
+    lang: initialUiPrefs.lastLang,
+    type: initialUiPrefs.studyType,
+    queue: initialUiPrefs.studyQueue
   },
   libFilter: {
     query: '',
-    lang: 'all',
+    lang: initialUiPrefs.lastLang,
     type: 'all',
     status: 'all'
   },
   libVisibleCount: 60,
   settings: loadSettings(),
   stats: loadStats(),
-  formLang: 'ja',
+  formLang: initialUiPrefs.lastLang,
   formType: 'word',
   formLangTouched: false
 };
@@ -246,7 +274,13 @@ function shuffleArray(arr) {
   return copy;
 }
 
-// ================= Deck Building =================
+// ================= Deck Building (Always Randomly Shuffled) =================
+function getCardPriorityTier(card, now) {
+  if (card.nextReviewAt > 0 && card.nextReviewAt <= now) return 0; // Due review
+  if ((card.reps || 0) === 0 || (card.mastery || 0) < 2) return 1; // Unstudied or learning
+  return 2; // Mastered
+}
+
 function buildStudyDeck({ preserveCardId = null, customList = null } = {}) {
   const now = Date.now();
   let list = customList ? [...customList] : state.cards.filter((c) => {
@@ -259,19 +293,26 @@ function buildStudyDeck({ preserveCardId = null, customList = null } = {}) {
   });
 
   if (!customList && state.studyFilter.queue === 'smart') {
-    // Prioritize: due review cards -> never studied -> learning -> mastered (by oldest review)
-    list.sort((a, b) => {
-      const aDue = a.nextReviewAt > 0 && a.nextReviewAt <= now ? 0 : (a.reps === 0 ? 1 : (a.mastery < 2 ? 2 : 3));
-      const bDue = b.nextReviewAt > 0 && b.nextReviewAt <= now ? 0 : (b.reps === 0 ? 1 : (b.mastery < 2 ? 2 : 3));
-      if (aDue !== bDue) return aDue - bDue;
-      return (a.lastReviewedAt || 0) - (b.lastReviewedAt || 0);
-    });
+    // Shuffle uniformly within priority tiers so due/unstudied/mastered cards always appear randomly
+    const tier0 = shuffleArray(list.filter((c) => getCardPriorityTier(c, now) === 0));
+    const tier1 = shuffleArray(list.filter((c) => getCardPriorityTier(c, now) === 1));
+    const tier2 = shuffleArray(list.filter((c) => getCardPriorityTier(c, now) === 2));
+    list = [...tier0, ...tier1, ...tier2];
+  } else {
+    list = shuffleArray(list);
   }
 
   state.deck = list;
+  state.history = [];
+  state.visitedIds = new Set();
+
   if (preserveCardId) {
     const found = state.deck.findIndex((c) => c.id === preserveCardId);
-    state.currentIndex = found >= 0 ? found : 0;
+    if (found > 0) {
+      const [picked] = state.deck.splice(found, 1);
+      state.deck.unshift(picked);
+    }
+    state.currentIndex = 0;
   } else {
     state.currentIndex = 0;
   }
@@ -287,12 +328,13 @@ function getCurrentCard() {
 function renderCurrentCard() {
   const total = state.deck.length;
   const card = getCurrentCard();
+  const seenCount = Math.min(total, state.visitedIds.size + (card && !state.visitedIds.has(card.id) ? 1 : 0));
 
   if (state.activeTab === 'study') {
-    els.headerCounter.textContent = total > 0 ? `${state.currentIndex + 1} / ${total}` : '0 / 0';
+    els.headerCounter.textContent = total > 0 ? `${seenCount} / ${total}` : '0 / 0';
   }
 
-  const pct = total > 0 ? ((state.currentIndex + 1) / total) * 100 : 0;
+  const pct = total > 0 ? (seenCount / total) * 100 : 0;
   els.studyProgressBar.style.width = `${pct}%`;
 
   if (!card) {
@@ -422,7 +464,42 @@ function flipCard(forceState = null) {
   }
 }
 
-function stepCard(delta) {
+function pickRandomNextIndex(excludeId = null) {
+  const total = state.deck.length;
+  if (total <= 1) return 0;
+
+  const now = Date.now();
+  let candidates = [];
+  for (let i = 0; i < total; i++) {
+    const c = state.deck[i];
+    if (c.id === excludeId) continue;
+    if (!state.visitedIds.has(c.id)) {
+      candidates.push(i);
+    }
+  }
+
+  // If every card in the current deck has been visited, start a fresh random cycle
+  if (candidates.length === 0) {
+    state.visitedIds.clear();
+    for (let i = 0; i < total; i++) {
+      if (state.deck[i].id !== excludeId) candidates.push(i);
+    }
+  }
+
+  // In smart mode, pick randomly from the highest-priority non-empty tier among candidates
+  if (state.studyFilter.queue === 'smart' && candidates.length > 1) {
+    const t0 = candidates.filter((i) => getCardPriorityTier(state.deck[i], now) === 0);
+    if (t0.length > 0) candidates = t0;
+    else {
+      const t1 = candidates.filter((i) => getCardPriorityTier(state.deck[i], now) === 1);
+      if (t1.length > 0) candidates = t1;
+    }
+  }
+
+  return candidates[Math.floor(Math.random() * candidates.length)];
+}
+
+function stepCard(delta, { keepUnvisited = false } = {}) {
   stopSpeaking();
   const total = state.deck.length;
   if (total <= 1) {
@@ -430,7 +507,35 @@ function stepCard(delta) {
     renderCurrentCard();
     return;
   }
-  state.currentIndex = (state.currentIndex + delta + total) % total;
+
+  const cur = getCurrentCard();
+  if (delta < 0) {
+    // Go back through actual random viewing history
+    while (state.history.length > 0) {
+      const prevId = state.history.pop();
+      const prevIdx = state.deck.findIndex((c) => c.id === prevId);
+      if (prevIdx >= 0 && prevIdx !== state.currentIndex) {
+        state.currentIndex = prevIdx;
+        state.isFlipped = false;
+        renderCurrentCard();
+        return;
+      }
+    }
+    state.currentIndex = pickRandomNextIndex(cur?.id || null);
+    state.isFlipped = false;
+    renderCurrentCard();
+    return;
+  }
+
+  // Moving forward -> always pick a random next card
+  if (cur) {
+    state.history.push(cur.id);
+    if (state.history.length > 120) state.history.shift();
+    if (!keepUnvisited) {
+      state.visitedIds.add(cur.id);
+    }
+  }
+  state.currentIndex = pickRandomNextIndex(cur?.id || null);
   state.isFlipped = false;
   renderCurrentCard();
 }
@@ -449,18 +554,8 @@ async function rateCurrentCard(rating) {
   state.stats = recordReviewStat();
   scheduleCloudAutoSync();
 
-  // If user selected 'again', re-insert a few cards later in current deck
-  if (rating === 'again' && state.deck.length > 2) {
-    const [removed] = state.deck.splice(state.currentIndex, 1);
-    const insertAt = Math.min(state.currentIndex + 3, state.deck.length);
-    state.deck.splice(insertAt, 0, removed);
-    if (state.currentIndex >= state.deck.length) state.currentIndex = 0;
-    state.isFlipped = false;
-    renderCurrentCard();
-    return;
-  }
-
-  stepCard(1);
+  // If 'again', keep card unvisited so it can reappear soon in random draws
+  stepCard(1, { keepUnvisited: rating === 'again' });
 }
 
 async function toggleFavoriteCurrent() {
@@ -494,8 +589,11 @@ async function toggleExcludeCard(targetCard) {
     const dIdx = state.deck.findIndex((c) => c.id === updated.id);
     if (dIdx >= 0) {
       state.deck.splice(dIdx, 1);
-      if (state.currentIndex >= state.deck.length) {
-        state.currentIndex = Math.max(0, state.deck.length - 1);
+      state.visitedIds.delete(updated.id);
+      if (state.deck.length === 0) {
+        state.currentIndex = 0;
+      } else {
+        state.currentIndex = pickRandomNextIndex(null);
       }
       state.isFlipped = false;
     }
@@ -1195,16 +1293,22 @@ function bindEvents() {
   els.btnShuffle.addEventListener('click', () => {
     if (state.deck.length <= 1) return;
     state.deck = shuffleArray(state.deck);
-    state.currentIndex = 0;
+    state.history = [];
+    state.visitedIds.clear();
+    state.currentIndex = Math.floor(Math.random() * state.deck.length);
     state.isFlipped = false;
     renderCurrentCard();
-    showToast('カードをシャッフルしました', 1500);
+    showToast('カードをランダムにシャッフルしました', 1500);
   });
 
   // Study Filters
   document.querySelectorAll('[data-lang]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      state.studyFilter.lang = btn.dataset.lang;
+      const lang = btn.dataset.lang;
+      state.studyFilter.lang = lang;
+      if (lang === 'ja' || lang === 'en') {
+        saveUiPrefs({ lastLang: lang });
+      }
       document.querySelectorAll('[data-lang]').forEach((b) => b.classList.toggle('active', b === btn));
       buildStudyDeck();
     });
@@ -1213,6 +1317,7 @@ function bindEvents() {
   document.querySelectorAll('[data-type]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.studyFilter.type = btn.dataset.type;
+      saveUiPrefs({ studyType: state.studyFilter.type });
       document.querySelectorAll('[data-type]').forEach((b) => b.classList.toggle('active', b === btn));
       buildStudyDeck();
     });
@@ -1220,12 +1325,15 @@ function bindEvents() {
 
   els.queueModeSelect.addEventListener('change', () => {
     state.studyFilter.queue = els.queueModeSelect.value;
+    saveUiPrefs({ studyQueue: state.studyFilter.queue });
     buildStudyDeck();
   });
 
   els.btnResetStudyFilter.addEventListener('click', () => {
-    state.studyFilter = { lang: 'all', type: 'all', queue: 'all' };
-    document.querySelectorAll('[data-lang]').forEach((b) => b.classList.toggle('active', b.dataset.lang === 'all'));
+    const pinnedLang = loadUiPrefs().lastLang;
+    state.studyFilter = { lang: pinnedLang, type: 'all', queue: 'all' };
+    saveUiPrefs({ studyType: 'all', studyQueue: 'all' });
+    document.querySelectorAll('[data-lang]').forEach((b) => b.classList.toggle('active', b.dataset.lang === pinnedLang));
     document.querySelectorAll('[data-type]').forEach((b) => b.classList.toggle('active', b.dataset.type === 'all'));
     els.queueModeSelect.value = 'all';
     buildStudyDeck();
@@ -1326,7 +1434,11 @@ function bindEvents() {
 
   document.querySelectorAll('[data-lib-lang]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      state.libFilter.lang = btn.dataset.libLang;
+      const lang = btn.dataset.libLang;
+      state.libFilter.lang = lang;
+      if (lang === 'ja' || lang === 'en') {
+        saveUiPrefs({ lastLang: lang });
+      }
       document.querySelectorAll('[data-lib-lang]').forEach((b) => b.classList.toggle('active', b === btn));
       state.libVisibleCount = 60;
       renderLibrary();
@@ -1680,9 +1792,25 @@ function bindEvents() {
   });
 }
 
+function applySavedFilterUI() {
+  document.querySelectorAll('[data-lang]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.lang === state.studyFilter.lang);
+  });
+  document.querySelectorAll('[data-type]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.type === state.studyFilter.type);
+  });
+  if (els.queueModeSelect) {
+    els.queueModeSelect.value = state.studyFilter.queue;
+  }
+  document.querySelectorAll('[data-lib-lang]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.libLang === state.libFilter.lang);
+  });
+}
+
 // ================= Init =================
 async function init() {
   initVoices();
+  applySavedFilterUI();
   bindEvents();
 
   if ('serviceWorker' in navigator) {
