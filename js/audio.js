@@ -48,8 +48,8 @@ export const OPENAI_TTS_VOICES = [
 const LEGACY_VOICE_SET = new Set(OPENAI_TTS_VOICES.filter((v) => v.legacyOk).map((v) => v.id));
 
 const LANG_INSTRUCTIONS = {
-  ja: 'Speak in clear, natural standard Tokyo Japanese (標準語) with authentic pitch accent and nuanced adult conversational cadence. Crisp articulation, natural phrasing, zero foreign accent.',
-  en: 'Speak in clear, articulate, cultivated academic English like a humanities and musicology scholar reading eloquent prose aloud. Natural rhythm, crisp pronunciation of classical and scholarly terms.'
+  ja: 'Speak in clear, natural standard Tokyo Japanese (標準語) with authentic pitch accent and strong, crisp studio projection. Well-modulated volume, natural phrasing, zero foreign accent.',
+  en: 'Speak in clear, articulate, cultivated academic English like a humanities and musicology scholar with strong, crisp studio projection. Well-modulated volume, crisp pronunciation of classical and scholarly terms.'
 };
 
 const AUDIO_CACHE_DB = 'lexicon_audio_cache_v2';
@@ -65,6 +65,13 @@ let activeBlobUrl = null;
 let sequenceAborted = false;
 const inflightFetches = new Map();
 let audioDbPromise = null;
+
+// Web Audio API Gain + Limiter graph to cleanly boost quiet OpenAI TTS clips (> 1.0x volume!)
+let audioCtx = null;
+let mediaSourceNode = null;
+let gainNode = null;
+let compressorNode = null;
+let connectedAudioEl = null;
 
 /* ================= Persistent IndexedDB ArrayBuffer Cache ================= */
 function openAudioCacheDB() {
@@ -252,15 +259,61 @@ export function pickBestVoice(lang, preferredName = '') {
 }
 
 /* ================= Shared Audio Element (iOS/iPadOS & macOS WKWebView Safe) ================= */
+function ensureAudioBoostGraph(el, boost = 2.2) {
+  const clampedBoost = Math.min(3.5, Math.max(1.0, Number(boost) || 2.2));
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    if (!audioCtx) {
+      audioCtx = new AudioCtx();
+      gainNode = audioCtx.createGain();
+      compressorNode = audioCtx.createDynamicsCompressor();
+      // Gentle studio limiter: boosts quiet voices clearly while preventing clipping on peaks
+      compressorNode.threshold.setValueAtTime(-8, audioCtx.currentTime);
+      compressorNode.knee.setValueAtTime(12, audioCtx.currentTime);
+      compressorNode.ratio.setValueAtTime(10, audioCtx.currentTime);
+      compressorNode.attack.setValueAtTime(0.003, audioCtx.currentTime);
+      compressorNode.release.setValueAtTime(0.15, audioCtx.currentTime);
+      gainNode.connect(compressorNode);
+      compressorNode.connect(audioCtx.destination);
+    }
+    if (connectedAudioEl !== el) {
+      if (mediaSourceNode) {
+        try {
+          mediaSourceNode.disconnect();
+        } catch {}
+        mediaSourceNode = null;
+      }
+      mediaSourceNode = audioCtx.createMediaElementSource(el);
+      mediaSourceNode.connect(gainNode);
+      connectedAudioEl = el;
+    }
+    gainNode.gain.setValueAtTime(clampedBoost, audioCtx.currentTime);
+    if (audioCtx.state === 'suspended') {
+      audioCtx.resume().catch(() => {});
+    }
+  } catch (err) {
+    console.warn('Web Audio boost unavailable, using direct audio playback:', err);
+  }
+}
+
 function getSharedAudioEl() {
   if (!sharedAudioEl) {
     sharedAudioEl = new Audio();
     sharedAudioEl.preload = 'auto';
+    sharedAudioEl.volume = 1.0;
   }
   return sharedAudioEl;
 }
 
 function resetSharedAudioEl() {
+  if (mediaSourceNode) {
+    try {
+      mediaSourceNode.disconnect();
+    } catch {}
+    mediaSourceNode = null;
+  }
+  connectedAudioEl = null;
   if (sharedAudioEl) {
     try {
       sharedAudioEl.onended = null;
@@ -276,10 +329,11 @@ function resetSharedAudioEl() {
   audioUnlocked = false;
 }
 
-export function unlockAudioGesture() {
-  if (audioUnlocked) return;
+export function unlockAudioGesture(boost = 2.2) {
   try {
     const el = getSharedAudioEl();
+    ensureAudioBoostGraph(el, boost);
+    if (audioUnlocked) return;
     audioUnlocked = true;
     el.src = SILENT_WAV_URI;
     const p = el.play();
@@ -438,8 +492,10 @@ function applySafePlaybackRate(audio, rate) {
   } catch {}
 }
 
-function playSourceOnAudio(srcUrl, rate, { isBlob = false } = {}) {
+function playSourceOnAudio(srcUrl, rate, { isBlob = false, volumeBoost = 2.2 } = {}) {
   const audio = getSharedAudioEl();
+  audio.volume = 1.0;
+  ensureAudioBoostGraph(audio, volumeBoost);
   const clampedRate = Math.min(1.5, Math.max(0.55, Number(rate) || 0.95));
 
   return new Promise((resolve, reject) => {
@@ -484,14 +540,14 @@ function playSourceOnAudio(srcUrl, rate, { isBlob = false } = {}) {
   });
 }
 
-async function playAudioBuffer(buffer, rate = 0.95) {
+async function playAudioBuffer(buffer, rate = 0.95, volumeBoost = 2.2) {
   cleanupBlobUrl();
   const freshBlob = new Blob([buffer], { type: 'audio/mpeg' });
   const blobUrl = URL.createObjectURL(freshBlob);
   activeBlobUrl = blobUrl;
 
   try {
-    await playSourceOnAudio(blobUrl, rate, { isBlob: true });
+    await playSourceOnAudio(blobUrl, rate, { isBlob: true, volumeBoost });
     return;
   } catch (blobErr) {
     if (sequenceAborted) return;
@@ -499,16 +555,17 @@ async function playAudioBuffer(buffer, rate = 0.95) {
   }
 
   const dataUri = arrayBufferToMp3DataUri(buffer);
-  await playSourceOnAudio(dataUri, rate, { isBlob: false });
+  await playSourceOnAudio(dataUri, rate, { isBlob: false, volumeBoost });
 }
 
 async function speakWithOpenAI(text, lang, settings, { onSource } = {}) {
   let clip = await fetchOrLoadOpenAIBuffer(text, lang, settings);
   if (sequenceAborted) return;
+  const boost = Number(settings.ttsVolumeBoost) || 2.2;
 
   try {
     if (onSource) onSource({ engine: 'openai', fromCache: clip.fromCache, model: clip.model, voice: clip.voice });
-    await playAudioBuffer(clip.buffer, settings.ttsRate);
+    await playAudioBuffer(clip.buffer, settings.ttsRate, boost);
   } catch (playErr) {
     if (sequenceAborted) return;
     if (clip.fromCache) {
@@ -517,7 +574,7 @@ async function speakWithOpenAI(text, lang, settings, { onSource } = {}) {
       clip = await fetchOrLoadOpenAIBuffer(text, lang, settings, { bypassCache: true });
       if (sequenceAborted) return;
       if (onSource) onSource({ engine: 'openai', fromCache: false, model: clip.model, voice: clip.voice });
-      await playAudioBuffer(clip.buffer, settings.ttsRate);
+      await playAudioBuffer(clip.buffer, settings.ttsRate, boost);
       return;
     }
     throw playErr;
@@ -532,7 +589,7 @@ export function speakText(text, lang = 'ja', settings = {}, { onStart, onEnd, on
   sequenceAborted = false;
 
   if (isOpenAITtsReady(settings)) {
-    unlockAudioGesture();
+    unlockAudioGesture(Number(settings.ttsVolumeBoost) || 2.2);
     if (onStart) onStart();
     return speakWithOpenAI(clean, lang, settings, { onSource })
       .then(() => {

@@ -19,6 +19,8 @@ const DEFAULT_SETTINGS = {
   openAITtsVoiceJa: 'coral',
   openAITtsVoiceEn: 'sage',
   ttsRate: 0.95,
+  ttsVolumeBoost: 2.2,
+  fontScale: 1.08,
   ttsVoiceJa: '',
   ttsVoiceEn: '',
   syncProvider: 'google_drive',

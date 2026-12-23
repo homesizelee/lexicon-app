@@ -72,6 +72,7 @@ const state = {
   history: [],
   visitedIds: new Set(),
   isFlipped: false,
+  lastRenderedCardId: null,
   activeTab: 'study',
   studyFilter: {
     lang: initialUiPrefs.lastLang,
@@ -97,6 +98,8 @@ const $ = (id) => document.getElementById(id);
 
 const els = {
   headerCounter: $('headerCounter'),
+  btnFontDec: $('btnFontDec'),
+  btnFontInc: $('btnFontInc'),
   btnHeaderSync: $('btnHeaderSync'),
   btnShuffle: $('btnShuffle'),
   btnOpenAdd: $('btnOpenAdd'),
@@ -128,6 +131,7 @@ const els = {
 
   backTerm: $('backTerm'),
   backReading: $('backReading'),
+  btnFlipToFront: $('btnFlipToFront'),
   btnBackSpeak: $('btnBackSpeak'),
   btnBackEdit: $('btnBackEdit'),
   btnBackFav: $('btnBackFav'),
@@ -179,6 +183,8 @@ const els = {
   inputTtsApiKey: $('inputTtsApiKey'),
   rangeTtsRate: $('rangeTtsRate'),
   ttsRateLabel: $('ttsRateLabel'),
+  rangeTtsBoost: $('rangeTtsBoost'),
+  ttsBoostLabel: $('ttsBoostLabel'),
   btnSaveTts: $('btnSaveTts'),
   btnTestTtsJa: $('btnTestTtsJa'),
   btnTestTtsEn: $('btnTestTtsEn'),
@@ -200,6 +206,8 @@ const els = {
   toggleAutoGen: $('toggleAutoGen'),
   toggleShowReading: $('toggleShowReading'),
   toggleAutoSpeak: $('toggleAutoSpeak'),
+  rangeFontScale: $('rangeFontScale'),
+  fontScaleLabel: $('fontScaleLabel'),
   btnExportJson: $('btnExportJson'),
   inputImportJson: $('inputImportJson'),
   btnResetSeed: $('btnResetSeed'),
@@ -274,7 +282,35 @@ function shuffleArray(arr) {
   return copy;
 }
 
+// ================= Font Scale Helper (iPad & iPhone Readability) =================
+function clampFontScale(val) {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return 1.08;
+  return Math.round(Math.min(1.6, Math.max(0.85, num)) * 100) / 100;
+}
+
+function applyFontScale(scale) {
+  const clamped = clampFontScale(scale);
+  document.documentElement.style.setProperty('--font-scale', String(clamped));
+  if (els.rangeFontScale) els.rangeFontScale.value = String(clamped);
+  if (els.fontScaleLabel) els.fontScaleLabel.textContent = `${Math.round(clamped * 100)}%`;
+  document.querySelectorAll('[data-font-preset]').forEach((btn) => {
+    const preset = Number(btn.dataset.fontPreset);
+    btn.classList.toggle('active', Math.abs(preset - clamped) < 0.03);
+  });
+  return clamped;
+}
+
 // ================= Deck Building (Always Randomly Shuffled) =================
+function cardMatchesStudyFilter(c) {
+  if (!c || c.excluded) return false;
+  if (state.studyFilter.lang !== 'all' && c.language !== state.studyFilter.lang) return false;
+  if (state.studyFilter.type !== 'all' && c.type !== state.studyFilter.type) return false;
+  if (state.studyFilter.queue === 'unmastered' && c.mastery === 2) return false;
+  if (state.studyFilter.queue === 'favorites' && !c.favorite) return false;
+  return true;
+}
+
 function getCardPriorityTier(card, now) {
   if (card.nextReviewAt > 0 && card.nextReviewAt <= now) return 0; // Due review
   if ((card.reps || 0) === 0 || (card.mastery || 0) < 2) return 1; // Unstudied or learning
@@ -283,14 +319,7 @@ function getCardPriorityTier(card, now) {
 
 function buildStudyDeck({ preserveCardId = null, customList = null } = {}) {
   const now = Date.now();
-  let list = customList ? [...customList] : state.cards.filter((c) => {
-    if (c.excluded) return false;
-    if (state.studyFilter.lang !== 'all' && c.language !== state.studyFilter.lang) return false;
-    if (state.studyFilter.type !== 'all' && c.type !== state.studyFilter.type) return false;
-    if (state.studyFilter.queue === 'unmastered' && c.mastery === 2) return false;
-    if (state.studyFilter.queue === 'favorites' && !c.favorite) return false;
-    return true;
-  });
+  let list = customList ? [...customList] : state.cards.filter(cardMatchesStudyFilter);
 
   if (!customList && state.studyFilter.queue === 'smart') {
     // Shuffle uniformly within priority tiers so due/unstudied/mastered cards always appear randomly
@@ -317,7 +346,61 @@ function buildStudyDeck({ preserveCardId = null, customList = null } = {}) {
     state.currentIndex = 0;
   }
   state.isFlipped = false;
+  state.lastRenderedCardId = null;
   renderCurrentCard();
+}
+
+// Background sync & seed updates refresh cards IN PLACE so the open card never unexpectedly flips back
+function refreshDeckInPlace() {
+  if (state.deck.length === 0) {
+    buildStudyDeck();
+    return;
+  }
+  const curCard = getCurrentCard();
+  const curId = curCard?.id || null;
+  const cardById = new Map(state.cards.map((c) => [c.id, c]));
+
+  const nextDeck = [];
+  const seenInDeck = new Set();
+  for (const oldItem of state.deck) {
+    const fresh = cardById.get(oldItem.id);
+    if (!fresh) continue;
+    if (fresh.id === curId) {
+      if (!fresh.excluded) {
+        nextDeck.push(fresh);
+        seenInDeck.add(fresh.id);
+      }
+    } else if (cardMatchesStudyFilter(fresh)) {
+      nextDeck.push(fresh);
+      seenInDeck.add(fresh.id);
+    }
+  }
+
+  const newlyAdded = state.cards.filter((c) => !seenInDeck.has(c.id) && cardMatchesStudyFilter(c));
+  if (newlyAdded.length > 0) {
+    nextDeck.push(...shuffleArray(newlyAdded));
+  }
+
+  state.deck = nextDeck;
+  if (state.deck.length === 0) {
+    state.currentIndex = 0;
+    state.isFlipped = false;
+  } else if (curId) {
+    const idx = state.deck.findIndex((c) => c.id === curId);
+    if (idx >= 0) {
+      state.currentIndex = idx;
+      // Preserve state.isFlipped and scroll position while user is reading!
+    } else {
+      state.currentIndex = Math.min(state.currentIndex, state.deck.length - 1);
+      state.isFlipped = false;
+    }
+  } else {
+    state.currentIndex = Math.min(state.currentIndex, state.deck.length - 1);
+  }
+
+  if (state.activeTab === 'study') {
+    renderCurrentCard();
+  }
 }
 
 function getCurrentCard() {
@@ -449,9 +532,12 @@ function renderCurrentCard() {
     els.backNoteBlock.classList.add('hidden');
   }
 
-  // Scroll back content to top
+  // Only reset scroll position when moving to a different card
   const backScroll = els.flashcard.querySelector('.card-back-scroll');
-  if (backScroll) backScroll.scrollTop = 0;
+  if (backScroll && card.id !== state.lastRenderedCardId) {
+    backScroll.scrollTop = 0;
+  }
+  state.lastRenderedCardId = card.id;
 }
 
 function flipCard(forceState = null) {
@@ -862,6 +948,9 @@ function renderSettings() {
   const rate = Number(state.settings.ttsRate) || 0.95;
   els.rangeTtsRate.value = String(rate);
   els.ttsRateLabel.textContent = `${rate.toFixed(2)}x`;
+  const boost = Number(state.settings.ttsVolumeBoost) || 2.2;
+  if (els.rangeTtsBoost) els.rangeTtsBoost.value = String(boost);
+  if (els.ttsBoostLabel) els.ttsBoostLabel.textContent = `${boost.toFixed(1)}x`;
   refreshAudioCacheStatsUI();
 
   // Cloud Sync settings
@@ -883,6 +972,7 @@ function renderSettings() {
   els.toggleAutoGen.checked = Boolean(state.settings.autoGenerateOnSave);
   els.toggleShowReading.checked = Boolean(state.settings.showReadingOnFront);
   els.toggleAutoSpeak.checked = Boolean(state.settings.autoSpeak);
+  applyFontScale(state.settings.fontScale ?? 1.08);
 }
 
 // ================= Navigation =================
@@ -1181,8 +1271,7 @@ async function triggerCloudSync({ silent = false } = {}) {
     state.stats = saveStats(nextState.stats);
     await replaceAllCards(state.cards);
 
-    const curId = getCurrentCard()?.id || null;
-    buildStudyDeck({ preserveCardId: curId });
+    refreshDeckInPlace();
     if (state.activeTab === 'library') renderLibrary();
     if (state.activeTab === 'settings') renderSettings();
 
@@ -1231,6 +1320,23 @@ function setupCardGestures() {
   let dy = 0;
   let tracking = false;
   let swiped = false;
+  let moved = false;
+  let lastTouchMoveAt = 0;
+  let lastScrollAt = 0;
+
+  const backScroll = els.flashcard.querySelector('.card-back-scroll');
+  if (backScroll) {
+    backScroll.addEventListener('scroll', () => {
+      lastScrollAt = Date.now();
+    }, { passive: true });
+  }
+
+  const resetSwipeVisual = () => {
+    tracking = false;
+    els.flashcard.classList.remove('swiping');
+    els.flashcard.style.transform = '';
+    els.flashcard.style.opacity = '';
+  };
 
   els.flashcard.addEventListener('touchstart', (e) => {
     if (e.touches.length !== 1) return;
@@ -1241,13 +1347,18 @@ function setupCardGestures() {
     dy = 0;
     tracking = true;
     swiped = false;
+    moved = false;
   }, { passive: true });
 
   els.flashcard.addEventListener('touchmove', (e) => {
     if (!tracking) return;
     dx = e.touches[0].clientX - startX;
     dy = e.touches[0].clientY - startY;
-    if (Math.abs(dx) > 14 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+    if (Math.abs(dx) > 8 || Math.abs(dy) > 8) {
+      moved = true;
+      lastTouchMoveAt = Date.now();
+    }
+    if (Math.abs(dx) > 18 && Math.abs(dx) > Math.abs(dy) * 1.45) {
       swiped = true;
       els.flashcard.classList.add('swiping');
       const rot = dx * 0.035;
@@ -1258,24 +1369,32 @@ function setupCardGestures() {
 
   els.flashcard.addEventListener('touchend', () => {
     if (!tracking) return;
-    tracking = false;
-    els.flashcard.classList.remove('swiping');
-    els.flashcard.style.transform = '';
-    els.flashcard.style.opacity = '';
-    if (swiped && Math.abs(dx) > 72) {
-      stepCard(dx < 0 ? 1 : -1);
+    const didSwipe = swiped;
+    const finalDx = dx;
+    resetSwipeVisual();
+    if (didSwipe && Math.abs(finalDx) > 76) {
+      stepCard(finalDx < 0 ? 1 : -1);
     }
   });
 
+  els.flashcard.addEventListener('touchcancel', resetSwipeVisual);
+
   els.flashcard.addEventListener('click', (e) => {
-    if (swiped) {
+    const now = Date.now();
+    if (swiped || moved || now - lastTouchMoveAt < 450 || now - lastScrollAt < 450) {
       swiped = false;
+      moved = false;
       return;
     }
-    if (e.target.closest('button')) return;
+    if (e.target.closest('button, a, input, textarea, select')) return;
     // Allow text selection on back without accidental flip
     const sel = window.getSelection();
     if (sel && sel.toString().length > 0) return;
+    // When reading explanations/examples on the back face, tapping inside the reading area
+    // never flips the card back unexpectedly; use the "表面" button or top header bar instead.
+    if (state.isFlipped && e.target.closest('.card-back-scroll')) {
+      return;
+    }
     flipCard();
   });
 }
@@ -1288,6 +1407,14 @@ function bindEvents() {
   });
 
   // Header
+  const stepFontScale = (delta) => {
+    const cur = clampFontScale(state.settings.fontScale ?? 1.08);
+    const next = applyFontScale(cur + delta);
+    state.settings = saveSettings({ fontScale: next });
+    showToast(`文字サイズ: ${Math.round(next * 100)}%`, 1200);
+  };
+  els.btnFontDec?.addEventListener('click', () => stepFontScale(-0.1));
+  els.btnFontInc?.addEventListener('click', () => stepFontScale(0.1));
   els.btnHeaderSync.addEventListener('click', () => triggerCloudSync({ silent: false }));
   els.btnOpenAdd.addEventListener('click', () => openCardModal(null));
   els.btnShuffle.addEventListener('click', () => {
@@ -1342,6 +1469,10 @@ function bindEvents() {
   // Card Controls
   setupCardGestures();
   els.btnFlipCard.addEventListener('click', () => flipCard(true));
+  els.btnFlipToFront?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    flipCard(false);
+  });
   els.btnPrevCard.addEventListener('click', () => stepCard(-1));
   els.btnNextCard.addEventListener('click', () => stepCard(1));
 
@@ -1600,11 +1731,26 @@ function bindEvents() {
     openAITtsVoiceJa: els.selectTtsVoiceJa.value || 'coral',
     openAITtsVoiceEn: els.selectTtsVoiceEn.value || 'sage',
     openAITtsApiKey: els.inputTtsApiKey.value.trim(),
-    ttsRate: Number(els.rangeTtsRate.value) || 0.95
+    ttsRate: Number(els.rangeTtsRate.value) || 0.95,
+    ttsVolumeBoost: Math.min(3.5, Math.max(1.0, Number(els.rangeTtsBoost?.value) || 2.2))
   });
 
   els.rangeTtsRate.addEventListener('input', () => {
     els.ttsRateLabel.textContent = `${Number(els.rangeTtsRate.value).toFixed(2)}x`;
+  });
+
+  els.rangeTtsRate.addEventListener('change', () => {
+    state.settings = saveSettings({ ttsRate: Number(els.rangeTtsRate.value) || 0.95 });
+  });
+
+  els.rangeTtsBoost?.addEventListener('input', () => {
+    els.ttsBoostLabel.textContent = `${Number(els.rangeTtsBoost.value).toFixed(1)}x`;
+  });
+
+  els.rangeTtsBoost?.addEventListener('change', () => {
+    const boost = Math.min(3.5, Math.max(1.0, Number(els.rangeTtsBoost.value) || 2.2));
+    state.settings = saveSettings({ ttsVolumeBoost: boost });
+    showToast(`API音声ボリューム: ${boost.toFixed(1)}x`, 1400);
   });
 
   els.btnSaveTts.addEventListener('click', () => {
@@ -1638,6 +1784,23 @@ function bindEvents() {
   });
   els.toggleAutoSpeak.addEventListener('change', () => {
     state.settings = saveSettings({ autoSpeak: els.toggleAutoSpeak.checked });
+  });
+
+  // Font Scale Slider & Presets
+  els.rangeFontScale?.addEventListener('input', () => {
+    applyFontScale(els.rangeFontScale.value);
+  });
+  els.rangeFontScale?.addEventListener('change', () => {
+    const next = applyFontScale(els.rangeFontScale.value);
+    state.settings = saveSettings({ fontScale: next });
+    showToast(`文字サイズ: ${Math.round(next * 100)}%`, 1200);
+  });
+  document.querySelectorAll('[data-font-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const next = applyFontScale(btn.dataset.fontPreset);
+      state.settings = saveSettings({ fontScale: next });
+      showToast(`文字サイズ: ${Math.round(next * 100)}%`, 1200);
+    });
   });
 
   // Cloud Sync Settings (Google Drive GAS / GitHub)
@@ -1810,6 +1973,7 @@ function applySavedFilterUI() {
 // ================= Init =================
 async function init() {
   initVoices();
+  applyFontScale(state.settings.fontScale ?? 1.08);
   applySavedFilterUI();
   bindEvents();
 
@@ -1828,9 +1992,8 @@ async function init() {
       tombstones: loadTombstones()
     });
     if (synced.addedCount > 0 || synced.updatedCount > 0) {
-      const curId = getCurrentCard()?.id || null;
       state.cards = synced.cards;
-      buildStudyDeck({ preserveCardId: curId });
+      refreshDeckInPlace();
       if (state.activeTab === 'library') renderLibrary();
       if (state.activeTab === 'settings') renderSettings();
       const parts = [];

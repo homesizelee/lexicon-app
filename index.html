@@ -22,6 +22,10 @@
         <span id="headerCounter" class="header-counter">0 / 0</span>
       </div>
       <div class="header-actions">
+        <div class="font-stepper" aria-label="文字サイズ調整">
+          <button id="btnFontDec" class="font-step-btn" type="button" title="文字を小さく" aria-label="文字を小さく">A-</button>
+          <button id="btnFontInc" class="font-step-btn" type="button" title="文字を大きく" aria-label="文字を大きく">A+</button>
+        </div>
         <button id="btnHeaderSync" class="icon-btn" type="button" title="クラウド同期 (Cmd+S)" aria-label="クラウド同期">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <polyline points="23 4 23 10 17 10"></polyline>
@@ -144,6 +148,7 @@
                     <div id="backReading" class="back-reading"></div>
                   </div>
                   <div class="card-tool-btns">
+                    <button id="btnFlipToFront" class="tiny-btn tiny-btn-text" type="button" title="表面に戻す" aria-label="表面に戻す">表面</button>
                     <button id="btnBackSpeak" class="mini-icon-btn" type="button" title="語句を読み上げ" aria-label="語句を読み上げ">
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                         <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
@@ -376,6 +381,10 @@
               <label for="rangeTtsRate">再生速度：<strong id="ttsRateLabel">0.95x</strong></label>
               <input id="rangeTtsRate" type="range" min="0.6" max="1.4" step="0.05" value="0.95" class="settings-range" />
             </div>
+            <div class="field-group">
+              <label for="rangeTtsBoost">API音声の音量ブースト：<strong id="ttsBoostLabel">2.2x</strong>（音割れ防止リミッター付き）</label>
+              <input id="rangeTtsBoost" type="range" min="1.0" max="3.5" step="0.1" value="2.2" class="settings-range" />
+            </div>
             <div class="btn-row">
               <button id="btnSaveTts" class="primary-btn" type="button">音声設定を保存</button>
               <button id="btnTestTtsJa" class="secondary-btn" type="button">試聴(日)</button>
@@ -449,7 +458,18 @@
 
           <!-- Study Preferences -->
           <div class="settings-card">
-            <div class="settings-card-title">学習オプション</div>
+            <div class="settings-card-title">表示・文字サイズ・学習オプション</div>
+            <div class="field-group">
+              <label for="rangeFontScale">文字サイズ（iPad / 携帯向け調整）：<strong id="fontScaleLabel">108%</strong></label>
+              <input id="rangeFontScale" type="range" min="0.85" max="1.6" step="0.05" value="1.08" class="settings-range" />
+              <div class="segmented" id="fontPresetSeg">
+                <button type="button" class="seg-btn" data-font-preset="0.95">小</button>
+                <button type="button" class="seg-btn" data-font-preset="1.08">標準</button>
+                <button type="button" class="seg-btn" data-font-preset="1.22">やや大</button>
+                <button type="button" class="seg-btn" data-font-preset="1.38">大</button>
+                <button type="button" class="seg-btn" data-font-preset="1.55">特大</button>
+              </div>
+            </div>
             <label class="toggle-row">
               <div>
                 <div class="toggle-title">保存時に空欄の解説・例文を自動生成</div>
